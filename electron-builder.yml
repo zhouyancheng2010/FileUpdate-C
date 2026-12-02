@@ -1,0 +1,70 @@
+appId: com.fileupdate.desktop
+productName: FileUpdate
+copyright: Copyright © 2026 FileUpdate
+publish: null
+directories:
+  output: dist
+  buildResources: build
+files:
+  - package.json
+  - src/main/**/*
+  - src/renderer/**/*
+  - src/progress/**/*
+  - src/web/**/*
+  - "!**/*.map"
+extraResources:
+  - from: engine/build/java.exe
+    to: engine/java.exe
+  - from: engine/build/service/javaw.exe
+    to: engine/service/javaw.exe
+  - from: build/service-install.ps1
+    to: engine/service/install-service.ps1
+  - from: build/service-uninstall.ps1
+    to: engine/service/uninstall-service.ps1
+  - from: signing/FileUpdate-SelfSigned.cer
+    to: cert/FileUpdate-SelfSigned.cer
+  - from: engine/tools
+    to: engine/tools
+asar: true
+compression: normal
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+    - target: msi
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: FileUpdate-Setup-${version}-${arch}.${ext}
+  requestedExecutionLevel: asInvoker
+  legalTrademarks: FileUpdate
+nsis:
+  oneClick: false
+  perMachine: true
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: FileUpdate
+  uninstallDisplayName: FileUpdate
+  deleteAppDataOnUninstall: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  artifactName: FileUpdate-Setup-${version}-${arch}.${ext}
+  include: build/installer.nsh
+portable:
+  artifactName: FileUpdate-Portable-${version}.${ext}
+msi:
+  oneClick: false
+  perMachine: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: FileUpdate
+  # 固定升级码，保证后续 MSI 版本可以覆盖升级
+  upgradeCode: "{9D4F2E6A-3B7C-4D1E-9A52-6C8F0B1D2E34}"
+  artifactName: FileUpdate-${version}-${arch}.${ext}

@@ -1,0 +1,35 @@
+{
+  "files.encoding": "utf8",
+  "files.eol": "\r\n",
+  "files.trimTrailingWhitespace": true,
+  "files.insertFinalNewline": true,
+  "editor.formatOnSave": false,
+  "terminal.integrated.defaultProfile.windows": "PowerShell",
+  "search.exclude": {
+    "**/node_modules": true,
+    "**/dist": true,
+    "**/engine/build": true,
+    "**/test/runtime": true,
+    "**/test/bench": true
+  },
+  "files.exclude": {
+    "**/.git": true
+  },
+  "C_Cpp.default.cppStandard": "c++20",
+  "C_Cpp.default.cStandard": "c17",
+  "C_Cpp.default.intelliSenseMode": "windows-msvc-x64",
+  "C_Cpp.default.includePath": [
+    "${workspaceFolder}/engine/include",
+    "${workspaceFolder}/engine/src"
+  ],
+  "C_Cpp.default.defines": [
+    "UNICODE",
+    "_UNICODE",
+    "WIN32_LEAN_AND_MEAN",
+    "NOMINMAX",
+    "_CRT_SECURE_NO_WARNINGS"
+  ],
+  "C_Cpp.default.compilerPath": "cl.exe",
+  "powerShell.codeAnalysis.enable": true,
+  "npm.enableScriptExplorer": true
+}

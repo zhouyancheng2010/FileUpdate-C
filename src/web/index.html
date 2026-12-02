@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FileUpdate Web · 文件下载控制台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/assets/logo.png" alt="" />
+      <div><b>FileUpdate</b><span>WEB CONSOLE</span></div>
+    </div>
+    <div class="topbar-mid">文件下载控制台</div>
+    <div class="topbar-actions">
+      <span class="status-chip" id="serverStatus"><i></i><span>连接中</span></span>
+      <button class="link-btn" id="btnToken">访问令牌</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="hero">
+      <div>
+        <div class="eyebrow">NATIVE C++ ENGINE · LOCAL PROCESSING</div>
+        <h1>文件下载控制台</h1>
+        <p>在浏览器中提交服务器路径任务，或上传文件生成可下载的明文压缩包。处理全部在运行主机的本地 C++ 引擎中完成。</p>
+      </div>
+      <div class="hero-badges">
+        <div><b id="engineState">ONLINE</b><span>C++ 引擎</span></div>
+        <div><b id="workerCount">8</b><span>并行线程</span></div>
+        <div><b>500GB+</b><span>大目录设计</span></div>
+      </div>
+    </section>
+
+    <div class="layout">
+      <section class="panel">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="path">服务器路径下载</button>
+          <button class="tab" data-tab="upload">上传文件</button>
+        </div>
+
+        <div class="tab-panel active" data-panel="path">
+          <div class="notice">
+            <b>路径任务</b>
+            <span>填写运行主机上的绝对路径。源目录与输出目录不能相同，输出目录不能位于源目录内部。</span>
+          </div>
+          <label class="field">
+            <span>源目录 / 文件</span>
+            <input id="sourceInput" type="text" placeholder="例如 D:\Scratch_Files\Source_File" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span>输出目录</span>
+            <input id="outputInput" type="text" placeholder="例如 E:\Scratch_Files\Update_File" spellcheck="false" />
+          </label>
+          <div class="options">
+            <label><input type="checkbox" id="pathArchives" checked /> 处理压缩包</label>
+            <label><input type="checkbox" id="pathReset" /> 忽略断点续跑，强制重新处理</label>
+          </div>
+          <button class="btn primary" id="btnPathJob">开始下载</button>
+        </div>
+
+        <div class="tab-panel" data-panel="upload">
+          <div class="notice">
+            <b>上传下载</b>
+            <span>文件先写入主机临时目录，再由 C++ 引擎逐文件处理；完成后可下载保留目录结构的 ZIP。</span>
+          </div>
+          <div class="dropzone" id="dropzone">
+            <img src="/assets/logo.png" alt="" />
+            <b>拖入文件或文件夹</b>
+            <span>也可以使用下面的按钮选择；大文件上传期间请保持页面打开</span>
+          </div>
+          <div class="file-actions">
+            <button class="btn ghost" id="btnChooseFiles">选择文件</button>
+            <button class="btn ghost" id="btnChooseFolder">选择文件夹</button>
+            <span id="fileSummary">未选择文件</span>
+          </div>
+          <input id="fileInput" type="file" multiple hidden />
+          <input id="folderInput" type="file" webkitdirectory multiple hidden />
+          <div class="upload-progress" id="uploadProgress" hidden>
+            <div><span id="uploadPercent">0%</span><span id="uploadDetail">等待上传</span></div>
+            <div class="bar"><i id="uploadBar"></i></div>
+          </div>
+          <button class="btn primary" id="btnUpload" disabled>上传并下载</button>
+          <div class="download-box" id="downloadBox" hidden>
+            <b>处理完成</b>
+            <span id="downloadSummary"></span>
+            <a class="btn primary" id="downloadLink" href="#">下载明文 ZIP</a>
+          </div>
+        </div>
+      </section>
+
+      <aside class="side">
+        <section class="panel task-panel">
+          <div class="panel-head"><b>任务状态</b><span id="jobState" class="pill">空闲</span></div>
+          <div class="task-name" id="jobName">等待任务</div>
+          <div class="task-path" id="jobPath">还没有运行中的任务</div>
+          <div class="bar large"><i id="jobBar"></i></div>
+          <div class="task-meta">
+            <div><span>进度</span><b id="jobPercent">0%</b></div>
+            <div><span>文件</span><b id="jobFiles">0 / 0</b></div>
+            <div><span>数据</span><b id="jobBytes">0 B</b></div>
+            <div><span>速度</span><b id="jobSpeed">0 B/s</b></div>
+            <div><span>失败</span><b id="jobFailed">0</b></div>
+            <div><span>剩余</span><b id="jobEta">--</b></div>
+          </div>
+          <div class="task-foot"><span id="jobStage">空闲</span><span id="jobElapsed">--</span></div>
+        </section>
+
+        <section class="panel log-panel">
+          <div class="panel-head"><b>运行日志</b><span id="logCount">0 条</span></div>
+          <div class="log-list" id="logList"><div class="empty">等待引擎日志…</div></div>
+        </section>
+      </aside>
+    </div>
+
+    <footer>
+      <span>FileUpdate Web Console · 原生 C++ 引擎 · 文件只在本机处理</span>
+      <span id="webVersion">v1.0.20</span>
+      <span id="footerUrl"></span>
+    </footer>
+  </main>
+
+  <div class="token-overlay" id="tokenOverlay">
+    <div class="token-card">
+      <h2>访问令牌</h2>
+      <p>Web 控制台开启了访问保护。请输入桌面端「Web 访问」页面显示的令牌。</p>
+      <input id="tokenInput" type="text" placeholder="粘贴访问令牌" spellcheck="false" />
+      <div class="token-actions">
+        <button class="btn primary" id="btnSaveToken">进入控制台</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toasts"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

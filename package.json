@@ -1,0 +1,35 @@
+{
+  "name": "fileupdate-desktop",
+  "productName": "FileUpdate",
+  "version": "1.0.20",
+  "description": "FileUpdate",
+  "main": "src/main/main.js",
+  "author": "FileUpdate",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "electron .",
+    "start": "electron .",
+    "build:engine": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-engine.ps1",
+    "patch:msi": "node scripts/patch-msi-template.js",
+    "version:set": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/set-version.ps1",
+    "version:bump": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bump-version.ps1",
+    "clean:release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clean-old-releases.ps1",
+    "sign:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-windows.ps1",
+    "build:win": "npm run version:bump && npm run build:engine && npm run patch:msi && npm run clean:release && set CSC_IDENTITY_AUTO_DISCOVERY=false&& electron-builder --win --config electron-builder.yml --publish never && npm run sign:win",
+    "dist": "npm run build:win",
+    "test:engine": "node scripts/test-engine.js",
+    "test:restart-recovery": "node scripts/test-restart-recovery.js",
+    "test:rar": "node scripts/test-rar.js",
+    "test:service": "node scripts/test-service.js",
+    "test:web": "node scripts/test-web.js",
+    "benchmark": "node scripts/benchmark-engine.js"
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "26.18.0"
+  },
+  "dependencies": {
+    "busboy": "^1.6.0"
+  }
+}

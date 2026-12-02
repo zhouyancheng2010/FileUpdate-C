@@ -1,0 +1,96 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Electron: 启动桌面端（调试主进程）",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}\\node_modules\\electron\\dist\\electron.exe",
+      "runtimeArgs": [
+        "${workspaceFolder}"
+      ],
+      "env": {
+        "ELECTRON_ENABLE_LOGGING": "1"
+      },
+      "console": "integratedTerminal",
+      "sourceMaps": true,
+      "skipFiles": [
+        "<node_internals>/**",
+        "${workspaceFolder}/node_modules/**"
+      ]
+    },
+    {
+      "name": "Electron: 启动桌面端（带 DevTools）",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}\\node_modules\\electron\\dist\\electron.exe",
+      "runtimeArgs": [
+        "${workspaceFolder}",
+        "--devtools"
+      ],
+      "env": {
+        "ELECTRON_ENABLE_LOGGING": "1"
+      },
+      "console": "integratedTerminal",
+      "sourceMaps": true
+    },
+    {
+      "name": "Electron: 重新编译引擎并启动",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}\\node_modules\\electron\\dist\\electron.exe",
+      "runtimeArgs": [
+        "${workspaceFolder}"
+      ],
+      "env": {
+        "ELECTRON_ENABLE_LOGGING": "1"
+      },
+      "console": "integratedTerminal",
+      "sourceMaps": true,
+      "preLaunchTask": "build:engine"
+    },
+    {
+      "name": "C++ Engine: 调试原生引擎",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\engine\\build\\FileUpdateCore.exe",
+      "args": [
+        "--data-dir",
+        "${workspaceFolder}\\test\\vscode-data"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "stopAtEntry": false,
+      "preLaunchTask": "build:engine"
+    },
+    {
+      "name": "C++ Service: 调试服务宿主（控制台）",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\engine\\build\\FileUpdateService.exe",
+      "args": [
+        "--console",
+        "--data-dir",
+        "${workspaceFolder}\\test\\service-data"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "stopAtEntry": false,
+      "preLaunchTask": "build:engine"
+    },
+    {
+      "name": "Packaged: 启动已打包应用",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}\\dist\\win-unpacked\\FileUpdate.exe",
+      "runtimeArgs": [],
+      "console": "integratedTerminal",
+      "sourceMaps": false
+    }
+  ],
+  "compounds": []
+}
