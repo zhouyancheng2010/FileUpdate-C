@@ -56,10 +56,10 @@
       </div>
       <div class="titlebar-drag"></div>
       <div class="titlebar-actions">
-        <span class="engine-chip" id="engineChip"><i></i><span>引擎连接中</span></span>
-        <button class="win-btn" id="btnMinimize" title="最小化"><svg><use href="#i-minus"/></svg></button>
-        <button class="win-btn" id="btnMaximize" title="最大化"><svg><use href="#i-maximize"/></svg></button>
-        <button class="win-btn win-close" id="btnClose" title="关闭"><svg><use href="#i-close"/></svg></button>
+        <span class="engine-chip" id="engineChip" role="status" aria-live="polite"><i></i><span>引擎连接中</span></span>
+        <button class="win-btn" id="btnMinimize" title="最小化" aria-label="最小化窗口"><svg aria-hidden="true"><use href="#i-minus"/></svg></button>
+        <button class="win-btn" id="btnMaximize" title="最大化" aria-label="最大化或还原窗口"><svg aria-hidden="true"><use href="#i-maximize"/></svg></button>
+        <button class="win-btn win-close" id="btnClose" title="关闭" aria-label="关闭窗口"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
     </header>
 
@@ -121,7 +121,7 @@
         <div class="page-actions">
           <button class="btn btn-primary btn-top-save" id="btnSaveSettingsTop" hidden><svg><use href="#i-check"/></svg>保存设置</button>
           <button class="icon-text-btn" id="btnRefresh"><svg><use href="#i-refresh"/></svg><span>刷新</span></button>
-          <button class="icon-btn" id="btnTheme" title="切换主题"><svg><use href="#i-moon"/></svg></button>
+          <button class="icon-btn" id="btnTheme" title="切换主题" aria-label="切换浅色/深色主题"><svg aria-hidden="true"><use href="#i-moon"/></svg></button>
         </div>
       </div>
 
@@ -704,7 +704,7 @@
               </div>
               <div class="settings-menu-foot settings-menu-extra">
                 <span>本地配置</span>
-                <b id="settingsMenuVersion">v1.0.20</b>
+                <b id="settingsMenuVersion">v1.0.24</b>
                 <small>配置保存在 %APPDATA%\FileUpdate</small>
                 <button type="button" id="settingsOpenData"><svg><use href="#i-open"/></svg>打开数据目录</button>
               </div>
@@ -743,18 +743,18 @@
                 </div>
                 <div class="settings-fields">
                   <div class="settings-field">
-                    <div class="settings-field-head"><div><b>并行文件线程</b><small>SSD 建议 8–16；机械硬盘建议 4–6</small></div><output id="setFileWorkersValue">8</output></div>
-                    <input id="setFileWorkers" type="range" min="1" max="32" step="1" />
+                    <div class="settings-field-head"><div><b>并行文件线程</b><small id="setFileWorkersHelp">SSD 建议 8–16；机械硬盘建议 4–6</small></div><output id="setFileWorkersValue">8</output></div>
+                    <input id="setFileWorkers" type="range" min="1" max="32" step="1" aria-label="并行文件线程" aria-describedby="setFileWorkersHelp" />
                     <div class="range-scale"><span>1</span><span>32</span></div>
                   </div>
                   <div class="settings-field">
-                    <div class="settings-field-head"><div><b>并行压缩包线程</b><small>大压缩包较慢，建议 1–2；小文件较多时可提高</small></div><output id="setArchiveWorkersValue">2</output></div>
-                    <input id="setArchiveWorkers" type="range" min="1" max="8" step="1" />
+                    <div class="settings-field-head"><div><b>并行压缩包线程</b><small id="setArchiveWorkersHelp">大压缩包较慢，建议 1–2；小文件较多时可提高</small></div><output id="setArchiveWorkersValue">2</output></div>
+                    <input id="setArchiveWorkers" type="range" min="1" max="8" step="1" aria-label="并行压缩包线程" aria-describedby="setArchiveWorkersHelp" />
                     <div class="range-scale"><span>1</span><span>8</span></div>
                   </div>
                   <div class="settings-field compact">
-                    <div class="settings-field-head"><div><b>在途数据窗口</b><small>队列与正在处理的数据总量上限</small></div></div>
-                    <select id="setInflight" class="select">
+                    <div class="settings-field-head"><div><b>在途数据窗口</b><small id="setInflightHelp">队列与正在处理的数据总量上限</small></div></div>
+                    <select id="setInflight" class="select" aria-label="在途数据窗口" aria-describedby="setInflightHelp">
                       <option value="268435456">256 MB</option>
                       <option value="536870912">512 MB</option>
                       <option value="1073741824">1 GB</option>
@@ -763,8 +763,8 @@
                     </select>
                   </div>
                   <div class="settings-field compact">
-                    <div class="settings-field-head"><div><b>队列容量</b><small>同时排队的文件数上限</small></div></div>
-                    <select id="setQueue" class="select">
+                    <div class="settings-field-head"><div><b>队列容量</b><small id="setQueueHelp">同时排队的文件数上限</small></div></div>
+                    <select id="setQueue" class="select" aria-label="队列容量" aria-describedby="setQueueHelp">
                       <option value="1024">1,024</option>
                       <option value="4096">4,096</option>
                       <option value="8192">8,192</option>
@@ -773,8 +773,8 @@
                     </select>
                   </div>
                   <div class="settings-field compact">
-                    <div class="settings-field-head"><div><b>失败重试</b><small>每个文件失败后的额外尝试次数</small></div></div>
-                    <select id="setRetry" class="select">
+                    <div class="settings-field-head"><div><b>失败重试</b><small id="setRetryHelp">每个文件失败后的额外尝试次数</small></div></div>
+                    <select id="setRetry" class="select" aria-label="失败重试次数" aria-describedby="setRetryHelp">
                       <option value="0">不重试</option><option value="1">1 次</option><option value="2">2 次</option><option value="3">3 次</option><option value="5">5 次</option>
                     </select>
                   </div>
@@ -816,8 +816,8 @@
                   <label class="toggle-row"><input type="checkbox" id="setWatchScanOnStart" /><span class="toggle"></span><span><b>启动时补扫现有文件</b><small>关闭后只处理启动之后的新文件</small></span></label>
                 </div>
                 <div class="settings-field compact">
-                  <div class="settings-field-head"><div><b>文件稳定等待</b><small>文件停止变化多久后开始处理，避免拷贝中的半成品</small></div></div>
-                  <select id="setWatchDebounce" class="select">
+                  <div class="settings-field-head"><div><b>文件稳定等待</b><small id="setWatchDebounceHelp">文件停止变化多久后开始处理，避免拷贝中的半成品</small></div></div>
+                  <select id="setWatchDebounce" class="select" aria-label="文件稳定等待时间" aria-describedby="setWatchDebounceHelp">
                     <option value="200">200 ms</option>
                     <option value="500">500 ms</option>
                     <option value="1200">1.2 秒</option>
@@ -840,19 +840,19 @@
                 <div class="settings-toggle-list">
                   <label class="toggle-row"><input type="checkbox" id="setKeepFolder" /><span class="toggle"></span><span><b>压缩包保留为文件夹</b><small>不重新打包，直接输出目录</small></span></label>
                   <label class="toggle-row"><input type="checkbox" id="setNested" /><span class="toggle"></span><span><b>处理嵌套压缩包</b><small>展开压缩包内部的压缩包</small></span></label>
-                  <label class="toggle-row"><input type="checkbox" id="setInplaceBackup" /><span class="toggle"></span><span><b>原地替换前备份</b><small>额外写一份 .fu-backup，耗时翻倍</small></span></label>
+                  <label class="toggle-row"><input type="checkbox" id="setInplaceBackup" /><span class="toggle"></span><span><b>原地替换前备份</b><small>额外写一份隐藏的 .fu-backup，耗时翻倍</small></span></label>
                 </div>
                 <div class="settings-inline-field">
-                  <div><b>最小保留空间</b><small>压缩包任务开始前检查输出盘可用空间</small></div>
-                  <div class="unit-input"><input id="setMinFree" type="number" min="0" max="102400" /><span>MB</span></div>
+                  <div><b>最小保留空间</b><small id="setMinFreeHelp">压缩包任务开始前检查输出盘可用空间</small></div>
+                  <div class="unit-input"><input id="setMinFree" type="number" min="0" max="102400" aria-label="最小保留空间（MB）" aria-describedby="setMinFreeHelp" /><span>MB</span></div>
                 </div>
                 <div class="settings-tool-row">
                   <div class="settings-tool-meta"><b>7-Zip</b><small id="tool7zStatus">检测中…</small><span class="badge" id="tool7zBadge">—</span></div>
-                  <div class="path-input small"><input id="set7z" type="text" placeholder="留空自动检测" spellcheck="false" /><button type="button" class="field-btn" id="browse7z">浏览</button></div>
+                  <div class="path-input small"><input id="set7z" type="text" placeholder="留空自动检测" spellcheck="false" aria-label="7-Zip 可执行文件路径" aria-describedby="tool7zStatus" /><button type="button" class="field-btn" id="browse7z">浏览</button></div>
                 </div>
                 <div class="settings-tool-row">
                   <div class="settings-tool-meta"><b>RAR 打包组件（内置）</b><small id="toolRarStatus">用于保持 .rar 格式；无需用户另外安装 WinRAR</small><span class="badge" id="toolRarBadge">—</span></div>
-                  <div class="path-input small"><input id="setRar" type="text" placeholder="留空自动检测" spellcheck="false" /><button type="button" class="field-btn" id="browseRar">浏览</button></div>
+                  <div class="path-input small"><input id="setRar" type="text" placeholder="留空自动检测" spellcheck="false" aria-label="RAR 打包组件路径" aria-describedby="toolRarStatus" /><button type="button" class="field-btn" id="browseRar">浏览</button></div>
                 </div>
                 <div class="notice info compact-notice"><svg><use href="#i-info"/></svg><div><span>安装包已内置 7-Zip 与 RAR 命令行组件，用户无需安装任何解压软件。</span></div></div>
               </section>
@@ -912,9 +912,8 @@
                   </div>
                 </div>
                 <div class="settings-inline-field">
-                  <div><b>服务配置目录</b><small id="settingsServiceDataPath">C:\ProgramData\FileUpdateService</small></div>
+                  <div><b>服务配置目录</b><small id="settingsServiceDataPath">安装目录\data</small></div>
                   <div class="inline-actions">
-                    <button type="button" class="btn btn-ghost" id="settingsChangeServiceData"><svg><use href="#i-folder"/></svg>更改目录</button>
                     <button type="button" class="btn btn-ghost" id="settingsOpenServiceData"><svg><use href="#i-open"/></svg>打开目录</button>
                   </div>
                 </div>
@@ -949,7 +948,7 @@
                   <span class="mini-tag">ABOUT</span>
                 </div>
                 <div class="about-grid">
-                  <div><span>版本</span><b id="aboutVersion">1.0.20</b></div>
+                  <div><span>版本</span><b id="aboutVersion">1.0.24</b></div>
                   <div><span>核心</span><b>Native C++20</b></div>
                   <div><span>界面</span><b>Electron</b></div>
                   <div><span>依赖</span><b>无 Java</b></div>
@@ -959,6 +958,36 @@
                   <button type="button" class="btn btn-ghost" id="btnAboutLogs"><svg><use href="#i-open"/></svg>打开数据目录</button>
                   <button type="button" class="btn btn-ghost" id="btnRestartEngine"><svg><use href="#i-refresh"/></svg>重启引擎</button>
                   <span id="updateStatus" class="update-status"></span>
+                </div>
+                <div class="settings-note-row"><svg><use href="#i-shield"/></svg><span>更新包会先校验 SHA-256 与 Authenticode 代码签名，再经你确认后退出应用安装；便携版不会自动替换正在运行的程序。</span></div>
+                <div class="update-panel" id="updatePanel" hidden style="margin-top:14px;padding:14px 16px;border:1px solid rgba(148,180,214,0.18);border-radius:12px;background:rgba(148,180,214,0.045);">
+                  <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                    <div>
+                      <b id="updateTitle" style="font-size:13px;">发现新版本</b>
+                      <div id="updateSubtitle" style="margin-top:4px;color:var(--text-3);font-size:11.5px;line-height:1.5;"></div>
+                    </div>
+                    <span id="updatePhase" class="mini-tag">UPDATE</span>
+                  </div>
+                  <div id="updateNotesWrap" style="margin-top:10px;">
+                    <div style="color:var(--text-3);font-size:10.5px;margin-bottom:4px;">更新内容</div>
+                    <div id="updateNotes" style="max-height:120px;overflow:auto;white-space:pre-wrap;line-height:1.55;font-size:11.5px;"></div>
+                  </div>
+                  <div id="updateProgressWrap" hidden style="margin-top:12px;">
+                    <div class="progress"><i id="updateProgressBar"></i></div>
+                    <div class="progress-meta"><span id="updateProgressText">0%</span><span id="updateProgressMeta"></span></div>
+                  </div>
+                  <div id="updateVerify" hidden style="margin-top:10px;color:var(--text-3);font-size:11px;line-height:1.5;"></div>
+                  <div id="updateWarning" hidden style="margin-top:10px;color:#d97706;font-size:11.5px;line-height:1.5;"></div>
+                  <div id="updateError" hidden style="margin-top:10px;color:#e11d48;font-size:11.5px;line-height:1.5;"></div>
+                  <div class="inline-actions" style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-primary btn-sm" id="btnUpdateDownload" hidden><svg><use href="#i-download"/></svg>下载更新</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="btnUpdateInstall" hidden><svg><use href="#i-shield-check"/></svg>安装并重启</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnUpdateCancel" hidden>取消下载</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnUpdateFolder" hidden><svg><use href="#i-folder"/></svg>打开更新包</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnUpdateLog" hidden><svg><use href="#i-list"/></svg>更新日志</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnUpdatePage" hidden><svg><use href="#i-globe"/></svg>下载页面</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnUpdateLater"><svg><use href="#i-clock"/></svg>稍后</button>
+                  </div>
                 </div>
               </section>
 
@@ -976,7 +1005,7 @@
     </main>
   </div>
 
-  <div class="toast-stack" id="toasts"></div>
+  <div class="toast-stack" id="toasts" role="status" aria-live="polite"></div>
   <div class="drop-overlay" id="dropOverlay"><div><svg><use href="#i-upload"/></svg><b>松手开始</b><span>文件夹将进入批量下载，文件会加入待处理列表</span></div></div>
   <div class="boot-overlay" id="bootOverlay"><div class="boot-card"><img src="assets/logo.png" alt="" /><div class="boot-spinner"></div><b>正在启动本地 C++ 引擎</b><span>初始化配置、归档工具与断点索引…</span></div></div>
 

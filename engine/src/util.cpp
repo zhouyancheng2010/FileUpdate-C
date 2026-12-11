@@ -1,5 +1,8 @@
 #include "util.h"
+#include "logger.h"
 
+#include <aclapi.h>
+#include <sddl.h>
 #include <shlobj.h>
 #include <knownfolders.h>
 #include <algorithm>
@@ -7,22 +10,13 @@
 #include <cctype>
 #include <cwctype>
 #include <iomanip>
+#include <iterator>
 #include <random>
 #include <sstream>
 
 namespace fu {
 
 namespace {
-
-std::wstring StripExtended(const std::wstring& path) {
-    if (path.rfind(L"\\\\?\\UNC\\", 0) == 0) {
-        return L"\\\\" + path.substr(8);
-    }
-    if (path.rfind(L"\\\\?\\", 0) == 0) {
-        return path.substr(4);
-    }
-    return path;
-}
 
 int64_t FileTimeToMillis(const FILETIME& value) {
     ULARGE_INTEGER ticks{};
@@ -189,11 +183,60 @@ bool ContainsI(std::wstring_view value, std::wstring_view needle) {
     return lower_value.find(lower_needle) != std::wstring::npos;
 }
 
+std::wstring StripExtendedPrefix(const std::wstring& path) {
+    if (path.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+        return L"\\\\" + path.substr(8);
+    }
+    if (path.rfind(L"\\\\?\\", 0) == 0) {
+        return path.substr(4);
+    }
+    if (path.rfind(L"\\\\.\\", 0) == 0) {
+        return path.substr(4);
+    }
+    return path;
+}
+
+bool IsUncPath(const std::wstring& path) {
+    if (path.size() < 3) {
+        return false;
+    }
+    if (path.rfind(L"\\\\", 0) != 0) {
+        return false;
+    }
+    // \\?\ 与 \\.\ 是设备命名空间，不是 UNC。
+    if (path.rfind(L"\\\\?\\", 0) == 0 || path.rfind(L"\\\\.\\", 0) == 0) {
+        return false;
+    }
+    return true;
+}
+
+bool IsDevicePath(const std::wstring& path) {
+    if (path.rfind(L"\\\\.\\", 0) == 0) {
+        return true;
+    }
+    if (path.rfind(L"\\\\?\\", 0) == 0) {
+        const std::wstring rest = path.substr(4);
+        if (StartsWithI(rest, L"GLOBALROOT")) {
+            return true;
+        }
+        if (StartsWithI(rest, L"Volume{")) {
+            return true;
+        }
+        if (StartsWithI(rest, L"UNC\\")) {
+            return false; // 由 IsUncPath 处理
+        }
+        // \\?\C:\... 是扩展长度的普通 DOS 路径，允许并剥离前缀。
+        return false;
+    }
+    return false;
+}
+
 std::wstring NormalizeAbsolute(const fs::path& path) {
     std::error_code ec;
-    fs::path absolute = fs::absolute(path, ec);
+    const std::wstring stripped = StripExtendedPrefix(path.wstring());
+    fs::path absolute = fs::absolute(fs::path(stripped), ec);
     if (ec) {
-        absolute = path;
+        absolute = fs::path(stripped);
     }
     absolute = absolute.lexically_normal();
     std::wstring text = absolute.wstring();
@@ -206,6 +249,9 @@ std::wstring NormalizeAbsolute(const fs::path& path) {
 std::wstring ExtendedPath(const fs::path& path) {
     std::wstring text = path.wstring();
     if (text.rfind(L"\\\\?\\", 0) == 0) {
+        return text;
+    }
+    if (text.rfind(L"\\\\.\\", 0) == 0) {
         return text;
     }
     if (text.rfind(L"\\\\", 0) == 0) {
@@ -222,6 +268,502 @@ std::wstring PathKey(const fs::path& path) {
     std::replace(text.begin(), text.end(), L'/', L'\\');
     return text;
 }
+
+std::wstring FinalPathOfHandle(HANDLE handle) {
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+    std::vector<wchar_t> buffer(32768, L'\0');
+    const DWORD length = GetFinalPathNameByHandleW(
+        handle, buffer.data(), static_cast<DWORD>(buffer.size()),
+        FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (length == 0 || length >= buffer.size()) {
+        return {};
+    }
+    return StripExtendedPrefix(std::wstring(buffer.data(), length));
+}
+
+bool CanonicalizePathForPolicy(const std::wstring& raw_path,
+                               bool allow_missing_leaf,
+                               bool allow_unc,
+                               std::wstring* final_path,
+                               std::wstring* error) {
+    auto fail = [&](const std::wstring& message) {
+        if (error) {
+            *error = message;
+        }
+        return false;
+    };
+    if (final_path) {
+        final_path->clear();
+    }
+    std::wstring raw = Trim(raw_path);
+    if (raw.empty()) {
+        return fail(L"路径为空");
+    }
+    std::replace(raw.begin(), raw.end(), L'/', L'\\');
+    if (IsDevicePath(raw)) {
+        return fail(L"不允许使用设备路径（\\\\.\\ 或 \\\\?\\GLOBALROOT）");
+    }
+    if (raw.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+        if (!allow_unc) {
+            return fail(L"不允许使用网络（UNC）路径");
+        }
+        raw = L"\\\\" + raw.substr(8);
+    } else if (raw.rfind(L"\\\\?\\", 0) == 0) {
+        raw = raw.substr(4);
+    }
+    if (IsUncPath(raw) && !allow_unc) {
+        return fail(L"不允许使用网络（UNC）路径");
+    }
+    // 只接受普通 DOS 绝对路径或允许的 UNC；拒绝盘符相对路径（C:foo）。
+    if (!IsUncPath(raw)) {
+        if (raw.size() < 3 || raw[1] != L':' || raw[2] != L'\\' ||
+            !((raw[0] >= L'a' && raw[0] <= L'z') || (raw[0] >= L'A' && raw[0] <= L'Z'))) {
+            return fail(L"路径必须是绝对路径：" + raw);
+        }
+        const size_t extra_colon = raw.find(L':', 2);
+        if (extra_colon != std::wstring::npos) {
+            return fail(L"路径包含非法字符：" + raw);
+        }
+    }
+    const std::wstring normalized = NormalizeAbsolute(raw);
+    if (IsUncPath(normalized)) {
+        // 远程路径不打开句柄（会触发 SMB 认证/阻塞），直接按规范化字符串返回。
+        if (final_path) {
+            *final_path = normalized;
+        }
+        return true;
+    }
+
+    // 找到最近的已存在祖先；缺失的尾部组件在最终路径后追加。
+    std::wstring existing = normalized;
+    std::vector<std::wstring> missing;
+    while (!PathExists(existing)) {
+        if (!allow_missing_leaf) {
+            return fail(L"路径不存在：" + normalized);
+        }
+        const fs::path current(existing);
+        const std::wstring leaf = current.filename().wstring();
+        if (leaf.empty() || !current.has_parent_path()) {
+            return fail(L"路径不存在：" + normalized);
+        }
+        missing.insert(missing.begin(), leaf);
+        const std::wstring parent = current.parent_path().wstring();
+        if (parent.empty() || parent == existing) {
+            return fail(L"路径不存在：" + normalized);
+        }
+        existing = parent;
+        if (missing.size() > 128) {
+            return fail(L"路径层级过深：" + normalized);
+        }
+    }
+
+    HANDLE handle = CreateFileW(ExtendedPath(existing).c_str(),
+                                FILE_READ_ATTRIBUTES | READ_CONTROL,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return fail(L"无法解析路径（错误码 " + std::to_wstring(GetLastError()) + L"）：" + existing);
+    }
+    std::wstring final = FinalPathOfHandle(handle);
+    CloseHandle(handle);
+    if (final.empty()) {
+        return fail(L"无法解析最终路径：" + existing);
+    }
+    if (IsUncPath(final) && !allow_unc) {
+        return fail(L"不允许使用网络（UNC）路径");
+    }
+    if (!IsUncPath(final)) {
+        if (final.size() < 3 || final[1] != L':' || final[2] != L'\\') {
+            return fail(L"路径不是普通 DOS 绝对路径：" + final);
+        }
+    }
+    for (const auto& component : missing) {
+        final = Join(final, component);
+    }
+    final = NormalizeAbsolute(final);
+    if (final.empty()) {
+        return fail(L"路径规范化失败：" + normalized);
+    }
+    if (final_path) {
+        *final_path = final;
+    }
+    return true;
+}
+
+bool HasReparsePointComponent(const std::wstring& absolute_path, std::wstring* component) {
+    std::wstring normalized = NormalizeAbsolute(absolute_path);
+    if (normalized.empty() || IsUncPath(normalized)) {
+        return false;
+    }
+    size_t position = 3; // 跳过 "C:\"
+    while (position <= normalized.size()) {
+        const size_t next = normalized.find(L'\\', position);
+        const std::wstring prefix = normalized.substr(
+            0, next == std::wstring::npos ? normalized.size() : next);
+        if (!prefix.empty()) {
+            const DWORD attributes = GetFileAttributesW(ExtendedPath(prefix).c_str());
+            if (attributes != INVALID_FILE_ATTRIBUTES &&
+                (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                if (component) {
+                    *component = prefix;
+                }
+                return true;
+            }
+        }
+        if (next == std::wstring::npos) {
+            break;
+        }
+        position = next + 1;
+    }
+    return false;
+}
+
+bool IsProcessSystem() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return false;
+    }
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    std::vector<unsigned char> buffer(size);
+    bool system = false;
+    if (size > 0 && GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
+        const TOKEN_USER* user = reinterpret_cast<const TOKEN_USER*>(buffer.data());
+        system = IsWellKnownSid(user->User.Sid, WinLocalSystemSid) != FALSE;
+    }
+    CloseHandle(token);
+    return system;
+}
+
+bool IsOtherUserProfilePath(const std::wstring& path_key) {
+    if (path_key.size() < 3 || path_key[1] != L':') {
+        return false;
+    }
+    const std::wstring users_root = path_key.substr(0, 3) + L"users";
+    if (path_key == users_root) {
+        return true; // 整个 \Users 根：服务上下文不允许
+    }
+    if (path_key.size() <= users_root.size() ||
+        path_key.compare(0, users_root.size(), users_root) != 0 ||
+        path_key[users_root.size()] != L'\\') {
+        return false;
+    }
+    const size_t begin = users_root.size() + 1;
+    const size_t end = path_key.find(L'\\', begin);
+    const std::wstring first = path_key.substr(
+        begin, end == std::wstring::npos ? std::wstring::npos : end - begin);
+    return !(IEquals(first, L"public") || IEquals(first, L"default") ||
+             IEquals(first, L"default user") || IEquals(first, L"all users"));
+}
+
+namespace {
+
+bool SidToText(PSID sid, std::wstring* text) {
+    if (sid == nullptr) {
+        return false;
+    }
+    LPWSTR value = nullptr;
+    if (!ConvertSidToStringSidW(sid, &value) || value == nullptr) {
+        return false;
+    }
+    if (text) {
+        *text = value;
+    }
+    LocalFree(value);
+    return true;
+}
+
+bool IsTrustedServiceSid(PSID sid) {
+    if (sid == nullptr) {
+        return false;
+    }
+    if (IsWellKnownSid(sid, WinLocalSystemSid) ||
+        IsWellKnownSid(sid, WinBuiltinAdministratorsSid) ||
+        IsWellKnownSid(sid, WinLocalServiceSid) ||
+        IsWellKnownSid(sid, WinNetworkServiceSid)) {
+        return true;
+    }
+    std::wstring text;
+    if (!SidToText(sid, &text)) {
+        return false;
+    }
+    // NT SERVICE\TrustedInstaller
+    return IEquals(text, L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+}
+
+bool EnablePrivilege(const wchar_t* name) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(),
+                          TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+        return false;
+    }
+    LUID luid{};
+    bool ok = false;
+    if (LookupPrivilegeValueW(nullptr, name, &luid)) {
+        TOKEN_PRIVILEGES privileges{};
+        privileges.PrivilegeCount = 1;
+        privileges.Privileges[0].Luid = luid;
+        privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        ok = AdjustTokenPrivileges(token, FALSE, &privileges, 0, nullptr, nullptr) != FALSE &&
+             GetLastError() == ERROR_SUCCESS;
+    }
+    CloseHandle(token);
+    return ok;
+}
+
+bool SetPrivilegedAcl(const fs::path& path, bool directory, bool take_ownership,
+                      std::wstring* error) {
+    const wchar_t* sddl = directory
+        ? L"O:SYG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        : L"O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, SDDL_REVISION_1, &descriptor, nullptr) || descriptor == nullptr) {
+        if (error) *error = L"无法构造安全描述符";
+        return false;
+    }
+    PSID owner = nullptr;
+    PSID group = nullptr;
+    PACL dacl = nullptr;
+    BOOL owner_defaulted = FALSE;
+    BOOL group_defaulted = FALSE;
+    BOOL dacl_present = FALSE;
+    BOOL dacl_defaulted = FALSE;
+    GetSecurityDescriptorOwner(descriptor, &owner, &owner_defaulted);
+    GetSecurityDescriptorGroup(descriptor, &group, &group_defaulted);
+    GetSecurityDescriptorDacl(descriptor, &dacl_present, &dacl, &dacl_defaulted);
+
+    if (take_ownership) {
+        EnablePrivilege(SE_TAKE_OWNERSHIP_NAME);
+        EnablePrivilege(SE_RESTORE_NAME);
+    }
+    SECURITY_INFORMATION info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    if (take_ownership) {
+        info |= OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION;
+    }
+    const std::wstring native = ExtendedPath(path);
+    DWORD status = SetNamedSecurityInfoW(
+        const_cast<LPWSTR>(native.c_str()), SE_FILE_OBJECT, info,
+        take_ownership ? owner : nullptr, take_ownership ? group : nullptr, dacl, nullptr);
+    if (status != ERROR_SUCCESS && take_ownership) {
+        // 某些环境不允许改所有者；退化为只收紧 DACL，由 ACL 复核决定是否安全模式。
+        status = SetNamedSecurityInfoW(
+            const_cast<LPWSTR>(native.c_str()), SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, dacl, nullptr);
+    }
+    LocalFree(descriptor);
+    if (status != ERROR_SUCCESS) {
+        if (error) {
+            *error = L"设置 ACL 失败（错误码 " + std::to_wstring(status) + L"）：" + native;
+        }
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool IsAclPrivilegedOnly(const fs::path& path, bool directory, std::wstring* reason) {
+    auto fail = [&](const std::wstring& message) {
+        if (reason) {
+            *reason = message;
+        }
+        return false;
+    };
+    if (PathExists(path) && IsReparsePoint(path)) {
+        return fail(L"路径是符号链接或联接点：" + path.wstring());
+    }
+    HANDLE handle = CreateFileW(ExtendedPath(path).c_str(), READ_CONTROL,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return fail(L"无法打开对象读取 ACL（错误码 " +
+                    std::to_wstring(GetLastError()) + L"）：" + path.wstring());
+    }
+    PSID owner = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    const DWORD status = GetSecurityInfo(
+        handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        &owner, nullptr, &dacl, nullptr, &descriptor);
+    CloseHandle(handle);
+    if (status != ERROR_SUCCESS || descriptor == nullptr) {
+        if (descriptor) LocalFree(descriptor);
+        return fail(L"无法读取安全信息（错误码 " + std::to_wstring(status) + L"）：" + path.wstring());
+    }
+    bool ok = true;
+    std::wstring failure;
+    if (!IsTrustedServiceSid(owner)) {
+        std::wstring owner_text;
+        SidToText(owner, &owner_text);
+        failure = L"所有者不是 SYSTEM/Administrators/TrustedInstaller：" + owner_text;
+        ok = false;
+    }
+    if (ok && dacl == nullptr) {
+        failure = L"对象没有 DACL（等价于所有人完全控制）";
+        ok = false;
+    }
+    if (ok) {
+        const DWORD write_mask =
+            FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES |
+            FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD |
+            DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
+        ACL_SIZE_INFORMATION size_info{};
+        if (!GetAclInformation(dacl, &size_info, sizeof(size_info), AclSizeInformation)) {
+            failure = L"无法读取 DACL 大小";
+            ok = false;
+        } else {
+            for (DWORD index = 0; ok && index < size_info.AceCount; ++index) {
+                LPVOID raw = nullptr;
+                if (!GetAce(dacl, index, &raw) || raw == nullptr) {
+                    continue;
+                }
+                const ACE_HEADER* header = static_cast<const ACE_HEADER*>(raw);
+                if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) {
+                    continue;
+                }
+                if ((header->AceFlags & INHERIT_ONLY_ACE) != 0) {
+                    continue;
+                }
+                const ACCESS_ALLOWED_ACE* ace = static_cast<const ACCESS_ALLOWED_ACE*>(raw);
+                if ((ace->Mask & write_mask) == 0) {
+                    continue;
+                }
+                PSID trustee = const_cast<PSID>(reinterpret_cast<const void*>(&ace->SidStart));
+                if (IsTrustedServiceSid(trustee)) {
+                    continue;
+                }
+                std::wstring trustee_text;
+                SidToText(trustee, &trustee_text);
+                std::wstring account = trustee_text;
+                wchar_t name[256]{};
+                wchar_t domain[256]{};
+                DWORD name_size = static_cast<DWORD>(std::size(name));
+                DWORD domain_size = static_cast<DWORD>(std::size(domain));
+                SID_NAME_USE use = SidTypeUnknown;
+                if (LookupAccountSidW(nullptr, trustee, name, &name_size, domain,
+                                      &domain_size, &use)) {
+                    account = std::wstring(domain) + L"\\" + name;
+                }
+                failure = L"ACL 允许非特权账户写入：" + account + L"（" + trustee_text + L"）";
+                ok = false;
+            }
+        }
+    }
+    LocalFree(descriptor);
+    if (!ok) {
+        return fail(failure + L"；对象=" + path.wstring());
+    }
+    return true;
+}
+
+bool HardenPrivilegedAcl(const fs::path& path, bool directory, std::wstring* error) {
+    if (!PathExists(path)) {
+        if (error) *error = L"对象不存在：" + path.wstring();
+        return false;
+    }
+    if (IsReparsePoint(path)) {
+        if (error) *error = L"拒绝收紧符号链接/联接点的 ACL：" + path.wstring();
+        return false;
+    }
+    std::wstring acl_error;
+    const bool set_ok = SetPrivilegedAcl(path, directory, true, &acl_error) ||
+                        SetPrivilegedAcl(path, directory, false, &acl_error);
+    std::wstring reason;
+    if (!IsAclPrivilegedOnly(path, directory, &reason)) {
+        if (error) {
+            *error = set_ok ? reason : acl_error + L"；复核失败：" + reason;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool HardenServiceDataAcl(const std::wstring& data_dir, std::wstring* error) {
+    auto fail = [&](const std::wstring& message) {
+        if (error) {
+            *error = message;
+        }
+        return false;
+    };
+    const fs::path root(data_dir);
+    if (!DirectoryExists(root)) {
+        std::wstring mkdir_error;
+        if (!EnsureDirectory(root, &mkdir_error)) {
+            return fail(mkdir_error);
+        }
+    }
+    if (IsReparsePoint(root)) {
+        return fail(L"服务数据目录是符号链接/联接点，拒绝使用：" + root.wstring());
+    }
+    std::wstring acl_error;
+    if (!HardenPrivilegedAcl(root, true, &acl_error)) {
+        return fail(acl_error);
+    }
+    // 服务自己的敏感文件/目录：配置、令牌、历史、恢复描述、日志、上传缓存。
+    // 目录使用可继承 DACL；文件单独收紧，避免依赖父目录继承。
+    for (const wchar_t* name : {L"config.json", L"config.json.tmp", L"history.json",
+                                L"active-job.json"}) {
+        const fs::path file = root / name;
+        if (FileExists(file)) {
+            std::wstring file_error;
+            if (!HardenPrivilegedAcl(file, false, &file_error)) {
+                Logger::Instance().Warn("[security] 收紧服务文件 ACL 失败：" + Utf8(file_error));
+            }
+        }
+    }
+    for (const wchar_t* name : {L"logs", L"resume", L"web-uploads"}) {
+        const fs::path directory = root / name;
+        if (!DirectoryExists(directory)) {
+            continue;
+        }
+        std::wstring directory_error;
+        if (!HardenPrivilegedAcl(directory, true, &directory_error)) {
+            Logger::Instance().Warn("[security] 收紧服务目录 ACL 失败：" + Utf8(directory_error));
+        }
+    }
+    // 更新包目录必须允许交互用户写入（桌面端以普通用户身份下载安装包），
+    // 但所有者/权限仍由 SYSTEM 控制，且不会作为 SYSTEM 执行路径使用。
+    const fs::path updates = root / L"updates";
+    if (!DirectoryExists(updates)) {
+        std::wstring mkdir_error;
+        if (!EnsureDirectory(updates, &mkdir_error)) {
+            Logger::Instance().Warn("[security] 创建更新目录失败：" + Utf8(mkdir_error));
+        }
+    }
+    if (DirectoryExists(updates)) {
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        const wchar_t* sddl = L"O:SYG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;M;;;AU)";
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, SDDL_REVISION_1, &descriptor, nullptr) && descriptor != nullptr) {
+            PSID owner = nullptr;
+            PSID group = nullptr;
+            PACL dacl = nullptr;
+            BOOL defaulted = FALSE;
+            GetSecurityDescriptorOwner(descriptor, &owner, &defaulted);
+            GetSecurityDescriptorGroup(descriptor, &group, &defaulted);
+            GetSecurityDescriptorDacl(descriptor, &defaulted, &dacl, &defaulted);
+            EnablePrivilege(SE_TAKE_OWNERSHIP_NAME);
+            EnablePrivilege(SE_RESTORE_NAME);
+            const std::wstring native = ExtendedPath(updates);
+            const DWORD status = SetNamedSecurityInfoW(
+                const_cast<LPWSTR>(native.c_str()), SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                owner, group, dacl, nullptr);
+            LocalFree(descriptor);
+            if (status != ERROR_SUCCESS) {
+                Logger::Instance().Warn("[security] 设置更新目录 ACL 失败，错误码 " +
+                                        std::to_string(status));
+            }
+        }
+    }
+    return true;
+}
+
 
 std::wstring Join(const std::wstring& base, const std::wstring& child) {
     if (base.empty()) {
@@ -594,7 +1136,8 @@ bool MoveReplace(const fs::path& from, const fs::path& to, bool write_through) {
     return true;
 }
 
-bool CopyFileTransparent(const fs::path& source, const fs::path& target, std::wstring* error) {
+bool CopyFileTransparent(const fs::path& source, const fs::path& target, std::wstring* error,
+                         DWORD extra_attributes) {
     if (!EnsureParentDirectory(target, error)) {
         return false;
     }
@@ -606,8 +1149,12 @@ bool CopyFileTransparent(const fs::path& source, const fs::path& target, std::ws
         if (error) *error = L"无法读取源文件（错误码 " + std::to_wstring(GetLastError()) + L"）";
         return false;
     }
+    // extra_attributes 用于“用户不该看到”的备份文件（HIDDEN|SYSTEM）；
+    // 传 0 时保持原来的普通文件语义。
+    const DWORD create_attributes =
+        (extra_attributes != 0 ? extra_attributes : FILE_ATTRIBUTE_NORMAL) | FILE_FLAG_SEQUENTIAL_SCAN;
     HANDLE output = CreateFileW(ExtendedPath(target).c_str(), GENERIC_WRITE, 0, nullptr,
-                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+                                CREATE_ALWAYS, create_attributes, nullptr);
     if (output == INVALID_HANDLE_VALUE) {
         CloseHandle(input);
         if (error) *error = L"无法创建目标文件（错误码 " + std::to_wstring(GetLastError()) + L"）";
@@ -643,6 +1190,133 @@ bool CopyFileTransparent(const fs::path& source, const fs::path& target, std::ws
     }
     CopyFileTimes(source, target);
     return true;
+}
+
+bool SameVolume(const fs::path& a, const fs::path& b) {
+    wchar_t volume_a[MAX_PATH]{};
+    wchar_t volume_b[MAX_PATH]{};
+    const std::wstring path_a = NormalizeAbsolute(a);
+    const std::wstring path_b = NormalizeAbsolute(b);
+    if (!GetVolumePathNameW(path_a.c_str(), volume_a, MAX_PATH) ||
+        !GetVolumePathNameW(path_b.c_str(), volume_b, MAX_PATH)) {
+        return false;
+    }
+    wchar_t name_a[MAX_PATH]{};
+    wchar_t name_b[MAX_PATH]{};
+    if (!GetVolumeNameForVolumeMountPointW(volume_a, name_a, MAX_PATH) ||
+        !GetVolumeNameForVolumeMountPointW(volume_b, name_b, MAX_PATH)) {
+        return false;
+    }
+    return _wcsicmp(name_a, name_b) == 0;
+}
+
+bool CopyFileSecurity(const fs::path& from, const fs::path& to) {
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    PSID owner = nullptr;
+    PSID group = nullptr;
+    PACL dacl = nullptr;
+    const std::wstring from_path = ExtendedPath(from);
+    const std::wstring to_path = ExtendedPath(to);
+    if (GetNamedSecurityInfoW(const_cast<LPWSTR>(from_path.c_str()), SE_FILE_OBJECT,
+                              OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+                                  DACL_SECURITY_INFORMATION,
+                              &owner, &group, &dacl, nullptr, &descriptor) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD status = SetNamedSecurityInfoW(const_cast<LPWSTR>(to_path.c_str()), SE_FILE_OBJECT,
+                                         OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+                                             DACL_SECURITY_INFORMATION,
+                                         owner, group, dacl, nullptr);
+    if (status != ERROR_SUCCESS) {
+        // 修改所有者可能需要 SeRestorePrivilege；退化为只复制 DACL。
+        status = SetNamedSecurityInfoW(const_cast<LPWSTR>(to_path.c_str()), SE_FILE_OBJECT,
+                                       DACL_SECURITY_INFORMATION, nullptr, nullptr, dacl, nullptr);
+    }
+    LocalFree(descriptor);
+    return status == ERROR_SUCCESS;
+}
+
+bool ApplyDirectoryInheritance(const fs::path& file, const fs::path& directory) {
+    PSECURITY_DESCRIPTOR directory_descriptor = nullptr;
+    PACL directory_dacl = nullptr;
+    const std::wstring directory_path = ExtendedPath(directory);
+    if (GetNamedSecurityInfoW(const_cast<LPWSTR>(directory_path.c_str()), SE_FILE_OBJECT,
+                              DACL_SECURITY_INFORMATION, nullptr, nullptr, &directory_dacl,
+                              nullptr, &directory_descriptor) != ERROR_SUCCESS) {
+        return false;
+    }
+    bool has_inheritable = false;
+    ACL_SIZE_INFORMATION size_info{};
+    if (directory_dacl != nullptr &&
+        GetAclInformation(directory_dacl, &size_info, sizeof(size_info), AclSizeInformation)) {
+        for (DWORD index = 0; index < size_info.AceCount && !has_inheritable; ++index) {
+            LPVOID raw = nullptr;
+            if (!GetAce(directory_dacl, index, &raw) || raw == nullptr) {
+                continue;
+            }
+            const ACE_HEADER* header = static_cast<const ACE_HEADER*>(raw);
+            if (header->AceType != ACCESS_ALLOWED_ACE_TYPE &&
+                header->AceType != ACCESS_DENIED_ACE_TYPE) {
+                continue;
+            }
+            // 目录里“会传播给子文件”的 ACE：有 OBJECT_INHERIT 且不是 INHERIT_ONLY。
+            if ((header->AceFlags & OBJECT_INHERIT_ACE) != 0 &&
+                (header->AceFlags & INHERIT_ONLY_ACE) == 0) {
+                has_inheritable = true;
+            }
+        }
+    }
+    LocalFree(directory_descriptor);
+    if (!has_inheritable) {
+        return false;
+    }
+    // 设成“空 DACL + 未保护”，Windows 会按父目录重新传播可继承 ACE，
+    // 结果与在该目录里新建文件得到的权限一致（不会像 NULL DACL 那样放开所有人）。
+    ACL empty_acl{};
+    if (!InitializeAcl(&empty_acl, sizeof(empty_acl), ACL_REVISION)) {
+        return false;
+    }
+    const std::wstring file_path = ExtendedPath(file);
+    const DWORD status = SetNamedSecurityInfoW(
+        const_cast<LPWSTR>(file_path.c_str()), SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr,
+        &empty_acl, nullptr);
+    return status == ERROR_SUCCESS;
+}
+
+fs::path InplaceStagingDirectory(const fs::path& target) {
+    std::vector<fs::path> candidates;
+    const std::wstring root = VolumeRootOf(target);
+    if (root.size() >= 3 && root[1] == L':') {
+        candidates.push_back(fs::path(root) / L".fileupdate-staging");
+    }
+    const std::wstring local = GetKnownFolder(FOLDERID_LocalAppData);
+    if (!local.empty()) {
+        candidates.push_back(fs::path(local) / L"FileUpdate" / L"staging");
+    }
+    for (const fs::path& dir : candidates) {
+        std::wstring error;
+        if (!EnsureDirectory(dir, &error) || !DirectoryExists(dir)) {
+            continue;
+        }
+        // 必须与目标同卷，MoveFileEx 才会执行“改名”而不是跨卷复制。
+        if (!SameVolume(dir, target)) {
+            continue;
+        }
+        MakeHiddenSystem(dir, true, true);
+        const fs::path probe = dir / (L".fu-probe-" + UniqueSuffix());
+        HANDLE handle = CreateFileW(ExtendedPath(probe).c_str(), GENERIC_WRITE, 0, nullptr,
+                                    CREATE_NEW,
+                                    FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_HIDDEN |
+                                        FILE_ATTRIBUTE_SYSTEM | FILE_FLAG_DELETE_ON_CLOSE,
+                                    nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            continue;
+        }
+        CloseHandle(handle);
+        return dir;
+    }
+    return {};
 }
 
 bool MakeHiddenSystem(const fs::path& path, bool hidden, bool system) {

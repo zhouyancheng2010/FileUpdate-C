@@ -3,7 +3,24 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
-let token = new URLSearchParams(location.search).get('token') || localStorage.getItem('fu.web.token') || '';
+const TOKEN_STORAGE_KEY = 'fu.web.token';
+
+// 令牌只从 URL fragment 读取（fragment 不会发送给服务器），
+// 兼容旧链接时不会从 query 读取令牌；读取后立即从地址栏清除。
+function consumeTokenFromUrl() {
+  const hashToken = new URLSearchParams(location.hash.replace(/^#/, '')).get('token') || '';
+  const search = new URLSearchParams(location.search);
+  const hadQueryToken = search.has('token');
+  if (hashToken || hadQueryToken) {
+    search.delete('token');
+    const query = search.toString();
+    const clean = `${location.pathname}${query ? `?${query}` : ''}`;
+    try { history.replaceState(null, '', clean); } catch { /* ignore */ }
+  }
+  return hashToken;
+}
+
+let token = consumeTokenFromUrl() || localStorage.getItem(TOKEN_STORAGE_KEY) || '';
 let selectedFiles = [];
 let currentUpload = null;
 let pollTimer = null;
@@ -44,9 +61,60 @@ function toast(message, type = 'info') {
   setTimeout(() => node.remove(), 4200);
 }
 
+// 0.0.0.0 是显式的局域网暴露：在页面顶部持续展示警告，不做静默处理。
+function applyWebInfo(info) {
+  if (!info) return;
+  const banner = $('#lanWarning');
+  if (!banner) return;
+  const exposed = info.lanExposed === true || info.bind === '0.0.0.0';
+  if (!exposed) {
+    banner.hidden = true;
+    banner.style.display = 'none';
+    return;
+  }
+  const text = $('#lanWarningText');
+  if (text) {
+    text.textContent = info.warning ||
+      'Web 控制台正在 0.0.0.0 上以 HTTP 明文监听，局域网内其他主机可访问。请仅在可信网络使用并保护访问令牌。';
+  }
+  banner.hidden = false;
+  banner.style.display = 'flex';
+}
+
+// API 请求统一用 x-fileupdate-token 头，不把令牌拼进 URL。
 function withToken(url) {
+  return url;
+}
+
+// 【兼容例外】EventSource / 浏览器直接下载无法设置请求头，旧版服务与脚本
+// 仍可能使用 ?token=；页面优先申请短时票据，仅在票据申请失败时回退到这里。
+// 服务端只在这两个端点接受查询参数，普通 API 会拒绝（见 web-server.js）。
+function withQueryToken(url) {
   if (!token) return url;
   return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
+}
+
+// 用已鉴权的请求头换取短时、限定用途的 HMAC 票据。
+async function requestTicket(scope, extra = {}) {
+  const data = await api('/api/ticket', {
+    method: 'POST',
+    body: JSON.stringify({ scope, ...extra }),
+  });
+  return String(data.ticket || '');
+}
+
+// 下载链接无法设置请求头：优先生成带短时票据的 URL，失败时回退旧查询令牌。
+async function downloadUrlWithTicket(baseUrl, uploadId) {
+  if (!token) return baseUrl;
+  try {
+    const ticket = await requestTicket('download', { uploadId });
+    if (ticket) {
+      return `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(ticket)}`;
+    }
+  } catch {
+    // 回退到旧版查询令牌，保证下载仍可用。
+  }
+  return withQueryToken(baseUrl);
 }
 
 async function api(path, options = {}) {
@@ -124,10 +192,12 @@ function renderLogs() {
 async function loadInitial() {
   try {
     const health = await api('/api/health');
+    applyWebInfo(health.info);
     if ($('#webVersion')) $('#webVersion').textContent = `v${health.version || '1.0.0'}`;
     setStatus(true, '在线');
     $('#engineState').textContent = 'ONLINE';
     const state = await api('/api/state');
+    applyWebInfo(state.web);
     setStatus(true, '在线');
     if (state.state && state.state.config) {
       $('#workerCount').textContent = state.state.config.fileWorkers || 8;
@@ -148,10 +218,33 @@ async function loadInitial() {
   }
 }
 
-function connectEvents() {
-  if (eventSource) eventSource.close();
-  eventSource = new EventSource(withToken('/api/events'));
-  eventSource.onmessage = (event) => {
+let eventsGeneration = 0;
+
+async function eventStreamUrl() {
+  if (!token) return '/api/events';
+  try {
+    const ticket = await requestTicket('events');
+    if (ticket) return `/api/events?ticket=${encodeURIComponent(ticket)}`;
+  } catch (error) {
+    // 令牌无效时不再自动重连，等用户在令牌浮层重新输入后由 loadInitial 重连。
+    if (String(error.message).includes('令牌')) return null;
+    // 其他错误回退到旧版查询令牌，保证旧服务/旧脚本仍可连接。
+  }
+  return withQueryToken('/api/events');
+}
+
+async function connectEvents() {
+  const generation = ++eventsGeneration;
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+  const url = await eventStreamUrl();
+  // 页面可能在等待票据期间重新发起连接，旧连接直接丢弃。
+  if (!url || generation !== eventsGeneration) return;
+  const source = new EventSource(url);
+  eventSource = source;
+  source.onmessage = (event) => {
     try {
       const message = JSON.parse(event.data);
       if (message.name === 'log' && message.data) appendLog(message.data);
@@ -171,7 +264,7 @@ function connectEvents() {
       // ignore
     }
   };
-  eventSource.onerror = () => {
+  source.onerror = () => {
     setStatus(false, '重连中');
     clearTimeout(window.__sseRetry);
     window.__sseRetry = setTimeout(connectEvents, 3000);
@@ -186,6 +279,7 @@ function startPolling() {
 async function refreshState() {
   try {
     const data = await api('/api/state');
+    applyWebInfo(data.web);
     setStatus(true, '在线');
     setJob(data.state ? data.state.activeJob : null);
     if (data.state && data.state.config) {
@@ -282,14 +376,17 @@ function startUpload() {
 
 async function refreshUpload() {
   if (!currentUpload || !currentUpload.uploadId) return;
+  const uploadId = currentUpload.uploadId;
   try {
-    const data = await api(`/api/upload/${currentUpload.uploadId}/status`);
+    const data = await api(`/api/upload/${uploadId}/status`);
     if (data.job) setJob(data.job);
     if (data.job && data.job.state === 'completed') {
       $('#uploadDetail').textContent = '处理完成，可以下载明文 ZIP';
       $('#downloadBox').hidden = false;
       $('#downloadSummary').textContent = `${data.fileCount} 个文件 · ${formatBytes(data.bytes)}`;
-      $('#downloadLink').href = withToken(data.downloadUrl);
+      const link = $('#downloadLink');
+      link.dataset.uploadId = uploadId;
+      link.href = await downloadUrlWithTicket(data.downloadUrl, uploadId);
       $('#btnUpload').disabled = false;
       currentUpload = null;
     } else if (data.job && ['error', 'cancelled'].includes(data.job.state)) {
@@ -316,9 +413,18 @@ function bind() {
   $('#btnToken').addEventListener('click', showToken);
   $('#btnSaveToken').addEventListener('click', () => {
     token = $('#tokenInput').value.trim();
-    localStorage.setItem('fu.web.token', token);
+    localStorage.setItem(TOKEN_STORAGE_KEY, token);
     $('#tokenOverlay').classList.remove('show');
     loadInitial();
+  });
+  // 下载链接无法携带请求头：点击时重新申请短时票据，避免票据过期后 401。
+  $('#downloadLink').addEventListener('click', async (event) => {
+    const link = event.currentTarget;
+    const uploadId = link.dataset.uploadId;
+    if (!token || !uploadId) return;
+    event.preventDefault();
+    link.href = await downloadUrlWithTicket(`/api/upload/${uploadId}/download`, uploadId);
+    window.location.href = link.href;
   });
   const drop = $('#dropzone');
   ['dragenter', 'dragover'].forEach((name) => drop.addEventListener(name, (event) => {
@@ -337,6 +443,7 @@ function bind() {
 
 document.addEventListener('DOMContentLoaded', () => {
   bind();
-  if (token) localStorage.setItem('fu.web.token', token);
+  if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
   loadInitial();
 });
+

@@ -130,7 +130,9 @@ void ReportStatus(DWORD state, DWORD exit_code = NO_ERROR, DWORD wait_hint = 0) 
 }
 
 void StartAutomaticWatch(Engine& engine) {
-    const Json config_result = engine.Handle(Json{{"cmd", "get_config"}});
+    // 服务自身入口按 SYSTEM 调用方策略执行：自动监控的 source/output 即使来自
+    // config.json，也要经过保护目录/UNC/其他用户 Profile/联接点检查（P0-2）。
+    const Json config_result = engine.HandleAsService(Json{{"cmd", "get_config"}});
     if (!config_result.value("ok", false) || !config_result.contains("data")) {
         Logger::Instance().Warn("[service] 无法读取服务配置，等待桌面端设置");
         return;
@@ -140,7 +142,7 @@ void StartAutomaticWatch(Engine& engine) {
         Logger::Instance().Info("[service] 未开启“应用启动时自动监控”，等待桌面端操作");
         return;
     }
-    const Json state_result = engine.Handle(Json{{"cmd", "get_state"}});
+    const Json state_result = engine.HandleAsService(Json{{"cmd", "get_state"}});
     if (state_result.value("ok", false) && state_result.contains("data") &&
         state_result["data"].contains("watch") && !state_result["data"]["watch"].is_null()) {
         Logger::Instance().Info("[service] 初始化阶段监控已由引擎启动");
@@ -157,7 +159,7 @@ void StartAutomaticWatch(Engine& engine) {
     request["source"] = source;
     request["output"] = output;
     request["scanOnStart"] = config.value("watchScanOnStart", true);
-    const Json result = engine.Handle(request);
+    const Json result = engine.HandleAsService(request);
     if (result.value("ok", false)) {
         Logger::Instance().Info("[service] 已启动目录监控：" + source + " -> " + output);
     } else {

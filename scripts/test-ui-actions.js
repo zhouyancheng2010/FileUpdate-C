@@ -40,7 +40,8 @@ async function evaluate(wsUrl, expression) {
 }
 
 (async () => {
-  const target = (await getJson('http://127.0.0.1:9222/json')).find((item) => item.type === 'page');
+  const cdpUrl = process.env.FU_CDP_URL || 'http://127.0.0.1:9222/json';
+  const target = (await getJson(cdpUrl)).find((item) => item.type === 'page');
   if (!target) throw new Error('main page target not found');
   const ws = target.webSocketDebuggerUrl;
   const results = [];

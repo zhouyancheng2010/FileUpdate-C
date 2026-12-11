@@ -2,10 +2,16 @@
 // file_processor：单个文件的读取、校验、写入、原子替换
 //
 // 一个文件的安全写入顺序：
-//   1. 写同目录隐藏临时文件（.fu-xxxx.tmp）
+//   1. 写同目录隐藏临时文件（.fu-xxxx.tmp，HIDDEN + SYSTEM + TEMPORARY）
 //   2. 可选：ValidatePlaintextFile 校验明文头/全零
 //   3. MoveFileEx(REPLACE_EXISTING) 原子替换目标
 //   4. 失败删除临时文件，绝不留下半个目标文件
+//
+// 为什么临时文件同时带 HIDDEN 和 SYSTEM：
+//   只设 HIDDEN 时，用户只要在资源管理器里勾选“显示隐藏的文件”，桌面/源目录里
+//   就会冒出一个 .fu-xxxx.tmp，看起来像多了一个文件。SYSTEM 属性让文件归入
+//   “受保护的操作系统文件”，而资源管理器默认勾选“隐藏受保护的操作系统文件”，
+//   因此即使打开了“显示隐藏文件”也看不到。落地后按原文件属性恢复，不会污染结果。
 //
 // 原地模式复用同一套逻辑，只是目标等于源文件。
 //
@@ -66,11 +72,19 @@ bool CopyCore(const fs::path& source,
     output.handle = CreateFileW(ExtendedPath(temp).c_str(), GENERIC_WRITE, 0, nullptr,
                                 CREATE_NEW,
                                 FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_HIDDEN |
-                                    FILE_FLAG_SEQUENTIAL_SCAN,
+                                    FILE_ATTRIBUTE_SYSTEM | FILE_FLAG_SEQUENTIAL_SCAN,
                                 nullptr);
     if (output.handle == INVALID_HANDLE_VALUE) {
         error = L"无法创建临时文件（错误码 " + std::to_wstring(GetLastError()) + L"）：" + temp.wstring();
         return false;
+    }
+    // 网络盘/部分文件系统会忽略 CreateFile 的属性参数，再显式设置一次；
+    // 失败不致命（最多退回“只隐藏”），不影响写入与原子替换。
+    const DWORD created_attrs = GetFileAttributesW(ExtendedPath(temp).c_str());
+    if (created_attrs != INVALID_FILE_ATTRIBUTES) {
+        SetFileAttributesW(ExtendedPath(temp).c_str(),
+                           created_attrs | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
+                               FILE_ATTRIBUTE_TEMPORARY);
     }
 
     if (source_size.QuadPart > 8LL * 1024 * 1024) {
@@ -327,7 +341,12 @@ FileProcessResult ProcessFileCopy(const fs::path& source,
     if (DirectoryExists(target)) {
         RemoveTree(target);
     }
-    const std::wstring temp = TemporarySibling(target);
+    // 与原地模式一致：中转文件放到同卷隐藏目录，输出目录里不要出现 .fu-*.tmp。
+    const fs::path staging = InplaceStagingDirectory(target);
+    const fs::path temp_path = staging.empty()
+        ? fs::path(TemporarySibling(target))
+        : staging / (L".fu-" + UniqueSuffix() + L".tmp");
+    const std::wstring temp = temp_path.wstring();
     DeleteFileNative(temp);
     uint64_t bytes = 0;
     if (!CopyAny(source, temp, options, progress, cancelled, bytes, error)) {
@@ -356,6 +375,13 @@ FileProcessResult ProcessFileCopy(const fs::path& source,
         DeleteFileNative(temp);
         result.message = L"无法落盘目标文件：" + target.wstring();
         return result;
+    }
+    if (!staging.empty()) {
+        // 文件从中转目录改名过来会带着中转目录的 ACL；按目标目录重新继承，
+        // 保证输出文件和“直接在该目录新建文件”权限一致（共享目录尤其重要）。
+        if (!ApplyDirectoryInheritance(target, target.parent_path())) {
+            Logger::Instance().Warn("[file] 恢复目标目录继承权限失败：" + Utf8(target.wstring()));
+        }
     }
     if (options.preserve_timestamps) {
         const int64_t mtime = FileMtimeMs(source);
@@ -395,7 +421,16 @@ FileProcessResult ProcessFileInPlace(const fs::path& source,
         SetFileAttributesW(ExtendedPath(source).c_str(), original_attrs & ~FILE_ATTRIBUTE_READONLY);
     }
 
-    const std::wstring temp = TemporarySibling(source);
+    // 原地替换的中转文件必须“用户看不见”，否则打开“显示隐藏文件”的用户会在
+    // 桌面/源目录里看到多出一个 .fu-xxxx.tmp（只设 HIDDEN 挡不住这种设置）。
+    // 因此优先放到与源文件同卷、但不属于用户浏览目录的隐藏中转目录：
+    //   <卷根>\.fileupdate-staging  或  %LOCALAPPDATA%\FileUpdate\staging
+    // 同卷保证 MoveFileEx 仍是原子改名；两个位置都不可用时才退回源目录。
+    const fs::path staging = InplaceStagingDirectory(source);
+    const fs::path temp_path = staging.empty()
+        ? fs::path(TemporarySibling(source))
+        : staging / (L".fu-" + UniqueSuffix() + L".tmp");
+    const std::wstring temp = temp_path.wstring();
     DeleteFileNative(temp);
     std::wstring error;
     uint64_t bytes = 0;
@@ -425,10 +460,29 @@ FileProcessResult ProcessFileInPlace(const fs::path& source,
     }
 
     if (options.backup_before_replace) {
+        // 备份也是“用户不该看到”的中间产物：直接以 HIDDEN+SYSTEM 创建，
+        // 否则打开“显示隐藏文件”的用户会在桌面/源目录里多出一个
+        // xxx.fu-backup（关闭“隐藏受保护的系统文件”才可见）。
         const fs::path backup = source.parent_path() / (source.filename().wstring() + L".fu-backup");
         if (!FileExists(backup)) {
             std::wstring backup_error;
-            CopyFileTransparent(source, backup, &backup_error);
+            if (!CopyFileTransparent(source, backup, &backup_error,
+                                     FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) {
+                Logger::Instance().Warn("[file] 备份源文件失败（继续替换）：" +
+                                            Utf8(source.wstring()) + "，" + Utf8(backup_error));
+            }
+        } else {
+            // 旧版本留下的可见备份，顺手收回隐藏属性。
+            MakeHiddenSystem(backup, true, true);
+        }
+    }
+
+    if (!staging.empty()) {
+        // 文件从中转目录改名过来会带着中转目录的 ACL；把源文件原有的
+        // 所有者/组/DACL 先复制到临时文件，保证原地替换后权限不变。
+        if (!CopyFileSecurity(source, temp)) {
+            Logger::Instance().Warn("[file] 保留源文件权限失败（继续替换）：" +
+                                        Utf8(source.wstring()));
         }
     }
 

@@ -162,6 +162,10 @@ async function main() {
   console.log('inplace job', job.state, job.completedFiles, job.failed, job.message);
   assert(job.state === 'completed', 'inplace job completed');
   assert(fs.statSync(inplaceFile).size > 0, 'inplace file preserved');
+  // 中转文件不能留在用户目录里（否则打开“显示隐藏文件”会看到多出一个文件）。
+  const inplaceLeftovers = fs.readdirSync(path.dirname(inplaceFile))
+    .filter((name) => name.startsWith('.fu-') || name.endsWith('.fu-tmp'));
+  assert(inplaceLeftovers.length === 0, 'no temp file left next to inplace source: ' + inplaceLeftovers.join(', '));
 
   const inplaceArchiveDir = path.join(runtime, 'inplace-archive');
   fs.rmSync(inplaceArchiveDir, { recursive: true, force: true });

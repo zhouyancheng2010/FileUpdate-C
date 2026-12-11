@@ -274,14 +274,43 @@ bool RepackArchive(const fs::path& workspace,
             return false;
         }
         const std::wstring type = ext == L".zip" ? L"zip" : L"7z";
-        std::vector<std::wstring> args = {
-            L"a", L"-t" + type, L"-mx0", L"-y", L"-bso0", L"-bsp0",
-            temp.wstring(), L"."
+        // ZIP 条目名默认按本机 ANSI/OEM（中文 Windows 为 GBK）写入且不置
+        // UTF-8 标志位，非中文系统解压会乱码。ZIP 格式支持 UTF-8 + bit 11，
+        // 用 -mcu=on 强制 UTF-8；7z 格式本身以 UTF-16 存名，无需该开关。
+        const bool force_utf8 = ext == L".zip";
+        const auto build_args = [&](bool unicode_names) {
+            std::vector<std::wstring> args = {
+                L"a", L"-t" + type, L"-mx0", L"-y", L"-bso0", L"-bsp0"
+            };
+            if (unicode_names) {
+                args.push_back(L"-mcu=on");
+            }
+            args.push_back(temp.wstring());
+            args.push_back(L".");
+            return args;
         };
         Logger::Instance().Info(std::string("[archive] 重新打包（") + Utf8(ToUpper(type)) +
                                     " 仅存储）：" + Utf8(target.filename().wstring()),
                                 job_id);
-        if (!RunTool(options.tool_7z, args, workspace.wstring(), L"重新打包", cancelled, job_id, code, error)) {
+        bool repacked = RunTool(options.tool_7z, build_args(force_utf8), workspace.wstring(),
+                                L"重新打包", cancelled, job_id, code, error);
+        if (!repacked && force_utf8 && !(cancelled && cancelled())) {
+            // 兼容旧版 7-Zip：不认识 -mcu=on 时会直接失败，退化为原参数打包，
+            // 保证“能出包”优先；此时名称编码可能仍是 GBK（记录警告）。
+            DeleteFileNative(temp);
+            Logger::Instance().Warn("[archive] 7-Zip 不支持 -mcu=on，回退为默认名称编码：" +
+                                        Utf8(error),
+                                    job_id);
+            std::wstring fallback_error;
+            repacked = RunTool(options.tool_7z, build_args(false), workspace.wstring(),
+                               L"重新打包", cancelled, job_id, code, fallback_error);
+            if (repacked) {
+                error.clear();
+            } else {
+                error = fallback_error;
+            }
+        }
+        if (!repacked) {
             DeleteFileNative(temp);
             return false;
         }
@@ -385,6 +414,40 @@ bool IsArchiveFile(const fs::path& path) {
     return ext == L".zip" || ext == L".rar" || ext == L".7z";
 }
 
+bool ArchiveHeaderLooksValid(const fs::path& path) {
+    const std::wstring ext = ExtensionOf(path);
+    if (ext != L".zip" && ext != L".rar" && ext != L".7z") {
+        return false;
+    }
+    HANDLE handle = CreateFileW(ExtendedPath(path).c_str(), GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    unsigned char head[8] = {};
+    DWORD read = 0;
+    const bool read_ok = ReadFile(handle, head, sizeof(head), &read, nullptr) != 0;
+    CloseHandle(handle);
+    if (!read_ok) {
+        return false;
+    }
+    if (ext == L".zip") {
+        // 本地文件头 PK\x03\x04 / 空归档 PK\x05\x06 / 分卷 PK\x07\x08
+        return read >= 4 && head[0] == 'P' && head[1] == 'K' &&
+               ((head[2] == 0x03 && head[3] == 0x04) ||
+                (head[2] == 0x05 && head[3] == 0x06) ||
+                (head[2] == 0x07 && head[3] == 0x08));
+    }
+    if (ext == L".rar") {
+        return read >= 7 && head[0] == 'R' && head[1] == 'a' && head[2] == 'r' &&
+               head[3] == '!' && head[4] == 0x1A && head[5] == 0x07;
+    }
+    // 7z: 37 7A BC AF 27 1C
+    return read >= 6 && head[0] == 0x37 && head[1] == 0x7A && head[2] == 0xBC &&
+           head[3] == 0xAF && head[4] == 0x27 && head[5] == 0x1C;
+}
+
 fs::path ResolveArchiveTarget(const fs::path& source,
                               const fs::path& desired,
                               const ArchiveOptions& options,
@@ -416,6 +479,16 @@ ArchiveResult ProcessArchive(const fs::path& source,
     }
     if (cancelled && cancelled()) {
         result.message = L"任务已取消";
+        return result;
+    }
+    // 损坏源文件优先按“文件头无效”识别：不调用 7z/Rar，避免把文本冒充的
+    // 压缩包当作普通处理失败；上层据此按跳过 + 警告统计。
+    if (!ArchiveHeaderLooksValid(source)) {
+        result.invalid_source = true;
+        result.retryable = false;
+        result.message = L"压缩包文件头损坏或不是有效的归档文件：" + source.filename().wstring();
+        Logger::Instance().Warn("[archive] 源压缩包文件头无效：" + Utf8(source.wstring()),
+                                options.job_id);
         return result;
     }
 

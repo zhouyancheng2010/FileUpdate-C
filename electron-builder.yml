@@ -2,6 +2,10 @@ appId: com.fileupdate.desktop
 productName: FileUpdate
 copyright: Copyright © 2026 FileUpdate
 publish: null
+# Must stay afterSign (not afterPack): electron-builder rewrites the app exe
+# resources after afterPack, which fails on a signed PE. afterSign runs after
+# that rewrite and before the MSI/NSIS/portable targets embed the executable.
+afterSign: scripts/after-pack-sign.js
 directories:
   output: dist
   buildResources: build
@@ -67,4 +71,8 @@ msi:
   shortcutName: FileUpdate
   # 固定升级码，保证后续 MSI 版本可以覆盖升级
   upgradeCode: "{9D4F2E6A-3B7C-4D1E-9A52-6C8F0B1D2E34}"
+  # 低配机械盘上降低 WiX light 的并发压缩压力
+  additionalLightArgs:
+    - "-ct"
+    - "1"
   artifactName: FileUpdate-${version}-${arch}.${ext}

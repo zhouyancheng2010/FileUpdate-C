@@ -45,6 +45,8 @@ const state = {
   engineMode: 'local',
   dirOptionsInit: false,
   maxTimer: null,
+  update: null,
+  updateDismissed: '',
 };
 
 function escapeHtml(value) {
@@ -326,7 +328,7 @@ function markSettingsClean() {
 function renderEngine() {
   const info = state.info || {};
   const config = state.config || {};
-  setText('#runtimeEngine', `v${info.version || '1.0.20'} · ${(info.cpuCount || 0)} 核 · ${state.engineMode === 'service' ? 'SCM 服务' : '本地进程'} ${info.pid || ''}`);
+  setText('#runtimeEngine', `v${info.version || '1.0.24'} · ${(info.cpuCount || 0)} 核 · ${state.engineMode === 'service' ? 'SCM 服务' : '本地进程'} ${info.pid || ''}`);
   const engineBadge = $('#runtimeEngineBadge');
   if (engineBadge) {
     engineBadge.textContent = state.engineRunning ? 'ONLINE' : 'OFFLINE';
@@ -360,7 +362,7 @@ function renderEngine() {
   setText('#sidebarDiskPercent', total > 0 ? `${usedPercent.toFixed(0)}%` : '--');
   setText('#sidebarDiskFree', `可用 ${formatBytes(free)}`);
   setText('#sidebarDiskPath', state.config ? shortPath(state.config.outputDir || '', 18) : '—');
-  setText('#aboutVersion', info.version || '1.0.20');
+  setText('#aboutVersion', info.version || '1.0.24');
 }
 
 function jobForStats() {
@@ -693,7 +695,8 @@ async function serviceAction(action, label) {
 
 function webDisplayAddress() {
   if (!state.web || !state.web.url) return '--';
-  return state.web.url.split('?')[0];
+  // token 在 #fragment 中，不能在界面上展示。
+  return state.web.url.split('#')[0];
 }
 
 function fillWebForm() {
@@ -864,7 +867,7 @@ function fillSettings() {
     : '右键目录或文件，就地把源文件覆盖为明文；不可撤销，右下角显示进度');
   setChecked('#setDebugLog', config.logDebug);
   setText('#settingsDataPath', state.info?.dataDir || '');
-  setText('#settingsServiceDataPath', state.info?.serviceDataDir || 'C:\\ProgramData\\FileUpdateService');
+  setText('#settingsServiceDataPath', state.info?.serviceDataDir || '安装目录\\data');
   setText('#settingsLogPath', state.info?.logsDir || '');
   setText('#tool7zStatus', config.resolved7z ? `已检测：${config.resolved7z}` : '未检测到，请指定 7z.exe');
   setText('#toolRarStatus', config.resolvedRar ? `已检测：${config.resolvedRar}` : '未安装；.rar 将输出为 .zip');
@@ -1250,6 +1253,279 @@ function setupDrop() {
   });
 }
 
+const UPDATE_PHASE_LABEL = {
+  available: '可更新',
+  downloading: '下载中',
+  verifying: '校验中',
+  ready: '已就绪',
+  staged: '已暂存',
+  installing: '安装中',
+  error: '失败',
+};
+
+function showUpdateNode(selector, visible) {
+  const node = $(selector);
+  if (node) node.hidden = !visible;
+}
+
+function updateStatusText(update) {
+  if (!update) return '';
+  if (update.phase === 'checking') return '正在检查…';
+  if (update.phase === 'installing') return '正在安装更新…';
+  if (update.phase === 'error') return '更新失败';
+  if (update.lastResult && !update.lastResult.ok && !update.lastResult.acknowledged && !update.hasUpdate) {
+    return '上次更新未完成';
+  }
+  if (!update.latest) return '';
+  if (!update.hasUpdate) return `已是最新版本 v${update.current}`;
+  if (update.phase === 'downloading') {
+    const percent = Math.round((update.progress && update.progress.percent) || 0);
+    return `正在下载 v${update.latest} · ${percent}%`;
+  }
+  if (update.phase === 'verifying') return `正在校验 v${update.latest}`;
+  if (update.phase === 'ready') return `v${update.latest} 已下载并验证`;
+  if (update.phase === 'staged') return `v${update.latest} 已暂存，待手动替换`;
+  return `发现新版本 v${update.latest}`;
+}
+
+function renderUpdate(status) {
+  if (status) state.update = status;
+  const update = state.update;
+  const panel = $('#updatePanel');
+  if (!panel) return;
+  if (!update) {
+    panel.hidden = true;
+    return;
+  }
+
+  const lastResult = update.lastResult || null;
+  const staleFailure = Boolean(lastResult && !lastResult.ok && !lastResult.acknowledged && !update.hasUpdate);
+  const activePhase = ['available', 'downloading', 'verifying', 'ready', 'staged', 'installing', 'error'].includes(update.phase);
+  const dismissed = update.phase === 'available' && state.updateDismissed === update.latest;
+  const visible = (Boolean(update.hasUpdate && activePhase) || staleFailure) && !dismissed;
+  panel.hidden = !visible;
+
+  setText('#updateStatus', updateStatusText(update));
+  if (!visible) return;
+
+  const retryLast = staleFailure && lastResult
+    && lastResult.sha256
+    && (lastResult.kind === 'msi' || lastResult.kind === 'nsis');
+  const targetVersion = update.latest || (lastResult && lastResult.targetVersion) || '';
+  const kindLabel = staleFailure
+    ? ((lastResult && lastResult.kind) || update.kindLabel || '')
+    : (update.kindLabel || (lastResult && lastResult.kind) || '');
+
+  setText('#updateTitle', staleFailure ? '上次更新未完成' : `发现新版本 v${targetVersion}`);
+  const subtitle = staleFailure
+    ? `目标版本 v${targetVersion} · ${kindLabel} · 可重新校验后重试`
+    : `当前 v${update.current} → v${targetVersion} · ${kindLabel}`
+      + (update.asset ? ` · ${formatBytes(update.asset.size)}` : '');
+  setText('#updateSubtitle', subtitle);
+  setText('#updatePhase', staleFailure ? '需处理' : (UPDATE_PHASE_LABEL[update.phase] || 'UPDATE'));
+
+  const notesWrap = $('#updateNotesWrap');
+  if (notesWrap) notesWrap.hidden = staleFailure;
+  setText('#updateNotes', staleFailure ? '' : (update.notes || '本次发布没有提供更新说明。'));
+
+  const progress = update.progress || {};
+  const showProgress = update.phase === 'downloading' || update.phase === 'verifying';
+  showUpdateNode('#updateProgressWrap', showProgress);
+  if (showProgress) {
+    const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+    const bar = $('#updateProgressBar');
+    if (bar) bar.style.width = `${percent}%`;
+    setText('#updateProgressText', `${Math.round(percent)}% · ${formatBytes(progress.received || 0)} / ${formatBytes(progress.total || 0)}`);
+    setText('#updateProgressMeta', update.phase === 'downloading'
+      ? formatSpeed(progress.bytesPerSecond || 0)
+      : '正在校验 SHA-256 / 代码签名');
+  }
+
+  const verification = update.verification || null;
+  const verifyNode = $('#updateVerify');
+  if (verifyNode) {
+    verifyNode.hidden = !verification;
+    if (verification) {
+      verifyNode.textContent = verification.staged
+        ? `ZIP SHA-256 ${String(verification.sha256 || '').slice(0, 20)}… 已匹配 · `
+          + `包内 FileUpdate.exe 签名 ${verification.trusted ? '证书受本机信任' : '固定指纹匹配'}`
+        : `SHA-256 ${String(verification.sha256 || '').slice(0, 20)}… 已匹配 · `
+          + `签名 ${verification.trusted ? '证书受本机信任' : '固定指纹匹配（证书链未受信任）'}`;
+    }
+  }
+
+  const warnings = [update.warning, verification && verification.warning]
+    .filter((value, index, list) => value && list.indexOf(value) === index);
+  if (update.phase === 'staged' && update.stagedDir) {
+    warnings.push(`已校验并解压到暂存目录：${update.stagedDir}。请先退出 FileUpdate，备份程序目录；`
+      + `再把暂存目录内容覆盖到 ${update.installRoot || '程序目录'}；保留 FileUpdate-Data，`
+      + '最后启动 FileUpdatePortable.exe。客户端不会自动替换正在运行的程序。');
+  } else if (update.phase === 'ready' && !update.canAutoInstall) {
+    warnings.push('便携版不会自动替换正在运行的程序：请先退出 FileUpdate，备份后手动替换，并保留 FileUpdate-Data。');
+  }
+  const warningNode = $('#updateWarning');
+  if (warningNode) {
+    warningNode.hidden = warnings.length === 0;
+    warningNode.textContent = warnings.join('；');
+  }
+
+  const errorNode = $('#updateError');
+  if (errorNode) {
+    const errorText = staleFailure
+      ? `上次安装失败：${lastResult.message || '未返回原因'}（退出码 ${lastResult.exitCode || '未知'}）`
+      : (update.error || '');
+    errorNode.hidden = !errorText;
+    errorNode.textContent = errorText;
+  }
+
+  const busy = Boolean(update.busy) || ['downloading', 'verifying', 'installing'].includes(update.phase);
+  const verified = Boolean(update.verified || retryLast);
+  const canDownload = Boolean(update.hasUpdate && update.canDownload && !verified && !busy
+    && (update.phase === 'available' || update.phase === 'error'));
+  const canInstall = Boolean(!busy && (update.phase === 'ready' || update.phase === 'error')
+    && update.canAutoInstall && update.verified)
+    || Boolean(retryLast && !busy);
+  const canCancel = update.phase === 'downloading';
+  const showFolder = Boolean(update.updatesDir && (verified || update.phase === 'error' || staleFailure));
+  const showLog = Boolean(update.logPath || (lastResult && lastResult.logPath) || staleFailure || update.phase === 'error');
+  const showPage = Boolean(update.pageUrl && update.hasUpdate && (update.manualOnly || !update.canDownload));
+
+  showUpdateNode('#btnUpdateDownload', canDownload);
+  showUpdateNode('#btnUpdateInstall', canInstall);
+  showUpdateNode('#btnUpdateCancel', canCancel);
+  showUpdateNode('#btnUpdateFolder', showFolder);
+  showUpdateNode('#btnUpdateLog', showLog);
+  showUpdateNode('#btnUpdatePage', showPage);
+  showUpdateNode('#btnUpdateLater', !busy || update.phase === 'downloading');
+
+  const downloadButton = $('#btnUpdateDownload');
+  if (downloadButton) downloadButton.disabled = busy;
+  const installButton = $('#btnUpdateInstall');
+  if (installButton) {
+    installButton.disabled = busy;
+    installButton.innerHTML = retryLast
+      ? '<svg><use href="#i-refresh"/></svg>重试安装'
+      : '<svg><use href="#i-shield-check"/></svg>安装并重启';
+  }
+  const laterButton = $('#btnUpdateLater');
+  if (laterButton) {
+    laterButton.disabled = busy;
+    laterButton.textContent = staleFailure ? '关闭' : '稍后';
+  }
+}
+
+function handleUpdateResult(result) {
+  if (!result) return;
+  if (!result.ok) {
+    if (result.cancelled) return;
+    toast(result.error || '更新操作未完成', 'error', '更新');
+    return;
+  }
+  renderUpdate(result);
+}
+
+function bindUpdateEvents() {
+  $('#btnCheckUpdate')?.addEventListener('click', async () => {
+    const status = $('#updateStatus');
+    if (status) status.textContent = '正在检查…';
+    try {
+      const result = await api.app.checkUpdate();
+      if (!result || !result.ok) {
+        if (status) status.textContent = '检查更新失败';
+        toast(`检查更新失败：${result && result.error ? result.error : '网络不可用'}`, 'warn', '检查更新');
+        return;
+      }
+      renderUpdate(result);
+      if (!result.hasUpdate) {
+        toast(`当前已是最新版本 v${result.current}`, 'info', '检查更新');
+        return;
+      }
+      toast(`发现新版本 v${result.latest}`, 'info', '检查更新');
+      if (result.manualOnly) {
+        toast(result.thumbprintError || result.assetError || '当前安装类型没有可自动安装的更新包', 'warn', '需要手动下载');
+      }
+    } catch (error) {
+      if (status) status.textContent = '检查更新失败';
+      toast(error.message, 'error', '检查更新');
+    }
+  });
+
+  $('#btnUpdateDownload')?.addEventListener('click', async () => {
+    try {
+      const result = await api.app.downloadUpdate();
+      handleUpdateResult(result);
+      if (result && result.ok) {
+        toast(result.canAutoInstall
+          ? '更新包已下载并验证，可以安装。'
+          : (result.stagedDir
+            ? '更新包已校验并解压到暂存目录，请按提示退出后手动替换。'
+            : '更新包已下载并验证，请按提示手动替换。'), 'info', '更新');
+      }
+    } catch (error) {
+      toast(error.message, 'error', '更新下载失败');
+    }
+  });
+
+  $('#btnUpdateInstall')?.addEventListener('click', async () => {
+    const update = state.update || {};
+    const last = update.lastResult || {};
+    const useRetry = !update.verified && Boolean(last.sha256 && last.ok === false);
+    const detail = [
+      `当前版本：${update.current || ''}`,
+      `目标版本：${update.latest || last.targetVersion || ''}`,
+      `安装类型：${update.kindLabel || last.kind || ''}`,
+      '',
+      '安装会退出应用并停止本地引擎/服务，正在运行的任务会被中断。',
+      '安装失败时更新包会保留，可再次重试；当前版本不提供自动回滚到旧版本。',
+    ].join('\n');
+    if (!window.confirm(`${detail}\n\n继续安装并重启？`)) return;
+    try {
+      const result = useRetry
+        ? await api.app.retryUpdateInstall()
+        : await api.app.installUpdate();
+      if (!result || !result.ok) {
+        if (result && result.cancelled) return;
+        toast((result && result.error) || '安装未启动', 'error', '更新');
+        return;
+      }
+      toast('安装程序已启动，应用即将退出并完成更新…', 'info', '更新');
+      ['btnUpdateDownload', 'btnUpdateInstall', 'btnUpdateCancel', 'btnUpdateLater'].forEach((selector) => {
+        const node = $(selector);
+        if (node) node.disabled = true;
+      });
+    } catch (error) {
+      toast(error.message, 'error', '更新安装失败');
+    }
+  });
+
+  $('#btnUpdateCancel')?.addEventListener('click', async () => {
+    try {
+      const result = await api.app.cancelUpdate();
+      toast((result && result.message) || '正在取消下载…', 'info', '更新');
+    } catch (error) {
+      toast(error.message, 'error', '取消失败');
+    }
+  });
+
+  $('#btnUpdateFolder')?.addEventListener('click', () => api.app.openUpdateFolder().catch(() => {}));
+  $('#btnUpdateLog')?.addEventListener('click', () => api.app.openUpdateLog().catch(() => {}));
+  $('#btnUpdatePage')?.addEventListener('click', () => {
+    const update = state.update || {};
+    if (update.pageUrl) api.shell.openExternal(update.pageUrl);
+  });
+  $('#btnUpdateLater')?.addEventListener('click', () => {
+    const update = state.update || {};
+    if (update.phase === 'available' && update.latest) {
+      state.updateDismissed = update.latest;
+    }
+    const panel = $('#updatePanel');
+    if (panel) panel.hidden = true;
+    setText('#updateStatus', update.hasUpdate ? `已选择稍后更新到 v${update.latest}` : '');
+  });
+
+  api.app.onUpdateStatus((status) => renderUpdate(status));
+}
+
 function bindEvents() {
   $$('.nav-item').forEach((item) => item.addEventListener('click', () => navigate(item.dataset.nav)));
   $$('[data-nav]').forEach((item) => {
@@ -1428,21 +1704,6 @@ function bindEvents() {
   $('#settingsOpenServiceData')?.addEventListener('click', () => {
     if (state.info) api.shell.openPath(state.info.serviceDataDir);
   });
-  $('#settingsChangeServiceData')?.addEventListener('click', async () => {
-    const target = await api.dialog.chooseFolder({ title: '选择服务数据目录' });
-    if (!target) return;
-    if (!window.confirm(`确定将服务数据目录切换为：\n${target}\n\n需要管理员权限，服务会短暂重启。`)) return;
-    try {
-      toast('正在切换服务数据目录，请在 UAC 窗口确认…', 'info', '等待授权');
-      const result = await api.app.setServiceDataDir(target);
-      if (state.info && result && result.serviceDataDir) state.info.serviceDataDir = result.serviceDataDir;
-      setText('#settingsServiceDataPath', result?.serviceDataDir || target);
-      toast('服务数据目录已切换，服务已按新目录重启。', 'info', '已保存');
-      setTimeout(() => refreshState().catch(() => {}), 2500);
-    } catch (error) {
-      toast(error.message, 'error', '切换失败');
-    }
-  });
   $('#settingsChangeData')?.addEventListener('click', async () => {
     if (state.engineMode === 'service') {
       return toast('服务模式的数据目录由服务安装位置固定；本地模式才可更改。', 'warn', '当前为服务模式');
@@ -1514,30 +1775,7 @@ function bindEvents() {
     if (info && info.error) toast(info.error, 'error', 'Web 服务错误');
   });
 
-  $('#btnCheckUpdate')?.addEventListener('click', async () => {
-    const status = $('#updateStatus');
-    if (status) status.textContent = '正在检查…';
-    try {
-      const result = await api.app.checkUpdate();
-      if (!result || !result.ok) {
-        if (status) status.textContent = '暂无发布版本或网络不可用';
-        toast(`检查更新失败：${result && result.error ? result.error : '网络不可用'}`, 'warn', '检查更新');
-        return;
-      }
-      if (!result.hasUpdate) {
-        if (status) status.textContent = `已是最新版本 v${result.current}`;
-        toast(`当前已是最新版本 v${result.current}`, 'info', '检查更新');
-        return;
-      }
-      if (status) status.textContent = `发现新版本 v${result.latest}`;
-      if (window.confirm(`发现新版本 ${result.latest}\n当前版本 ${result.current}\n\n不会自动安装，是否打开下载页面？`)) {
-        api.shell.openExternal(result.url || result.pageUrl);
-      }
-    } catch (error) {
-      if (status) status.textContent = '检查更新失败';
-      toast(error.message, 'error', '检查更新');
-    }
-  });
+  bindUpdateEvents();
   $('#btnAboutLogs')?.addEventListener('click', () => {
     if (state.info) api.shell.openPath(state.info.dataDir);
   });
@@ -1649,8 +1887,13 @@ async function init() {
   try {
     state.info = await api.app.info();
     state.engineMode = state.info.engineMode || 'local';
-    setText('#aboutVersion', state.info.version || '1.0.20');
-    setText('#settingsMenuVersion', `v${state.info.version || '1.0.20'}`);
+    setText('#aboutVersion', state.info.version || '1.0.24');
+    setText('#settingsMenuVersion', `v${state.info.version || '1.0.24'}`);
+    try {
+      renderUpdate(await api.app.updateStatus());
+    } catch {
+      // 更新状态读取失败不影响主界面。
+    }
     refreshServiceStatus();
     try {
       const webInfo = await api.web.info();

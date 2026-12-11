@@ -15,12 +15,12 @@
 const { app, BrowserWindow, dialog, ipcMain, shell, Tray, Menu, nativeImage, Notification, screen } = require('electron');
 const fs = require('fs');
 const http = require('http');
-const https = require('https');
 const path = require('path');
 const { execFile } = require('child_process');
 const { EngineClient } = require('./engine-client');
 const { WebServer } = require('./web-server');
 const { ServiceManager } = require('./service-manager');
+const { UpdateManager, UPDATE_PAGE } = require('./updater');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const isDev = !app.isPackaged;
@@ -46,14 +46,16 @@ if (PORTABLE_MODE) {
   }
 } else if (app.isPackaged) {
   // 安装版的所有运行数据与程序放在同一个安装根目录下，卸载时可整目录清理。
+  // 但 Electron 的 userData（窗口状态、GPU/HTTP 缓存等）必须留在当前用户
+  // AppData：1.0.23 起服务数据目录收紧为 SYSTEM/Administrators 专属，普通
+  // 用户无法再写入安装根目录。
   const installData = path.join(path.dirname(process.resourcesPath), 'data');
   try {
     fs.mkdirSync(installData, { recursive: true });
-    app.setPath('userData', installData);
-    BOOTSTRAP_DIR = installData;
   } catch {
-    // 安装目录不可写时保留用户 AppData 回退，避免程序完全无法启动。
+    // 目录已由安装器创建；创建失败时仍保留安装根 data 作为服务数据目录。
   }
+  BOOTSTRAP_DIR = installData;
 }
 const PORTABLE_SERVICE_MARKER = path.join(BOOTSTRAP_DIR, 'portable-service.txt');
 const PORTABLE_LOCK_FILE = path.join(BOOTSTRAP_DIR, 'portable-instance.lock');
@@ -148,151 +150,250 @@ function resolveDataDir() {
   }
 }
 let DATA_DIR = resolveDataDir();
-const UPDATE_REPO = 'zhouyancheng2010/FileUpdate-C';
-const UPDATE_PAGE = `https://github.com/${UPDATE_REPO}/releases`;
-const UPDATE_API = `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`;
-const UPDATE_MANIFEST_URL = process.env.FU_UPDATE_MANIFEST_URL ||
-  `https://github.com/${UPDATE_REPO}/releases/latest/download/update.json`;
-
-function normalizeVersion(value) {
-  const match = String(value || '').trim().replace(/^v/i, '').match(/^\d+(?:\.\d+){0,3}/);
-  return match ? match[0] : '';
-}
-
-function compareVersions(left, right) {
-  const a = normalizeVersion(left).split('.').map((part) => Number(part) || 0);
-  const b = normalizeVersion(right).split('.').map((part) => Number(part) || 0);
-  for (let index = 0; index < Math.max(a.length, b.length, 3); index += 1) {
-    const difference = (a[index] || 0) - (b[index] || 0);
-    if (difference !== 0) return difference > 0 ? 1 : -1;
-  }
-  return 0;
-}
-
-function fetchJson(url) {
-  return new Promise((resolve, reject) => {
-    const request = https.get(url, {
-      headers: {
-        'User-Agent': 'FileUpdate-UpdateChecker',
-        Accept: 'application/vnd.github+json',
-      },
-    }, (response) => {
-      let body = '';
-      response.setEncoding('utf8');
-      response.on('data', (chunk) => { body += chunk; });
-      response.on('end', () => {
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          reject(new Error(`HTTP ${response.statusCode}`));
-          return;
-        }
-        try {
-          resolve(JSON.parse(body));
-        } catch (error) {
-          reject(error);
-        }
-      });
-    });
-    request.setTimeout(8000, () => request.destroy(new Error('请求超时')));
-    request.on('error', reject);
-  });
-}
-
-function installedUpdateKind() {
-  if (PORTABLE_MODE) return 'portable';
-  try {
-    const root = path.dirname(process.resourcesPath);
-    if (fs.existsSync(path.join(root, 'Uninstall FileUpdate.exe'))) return 'nsis';
-  } catch { /* ignore */ }
-  return 'msi';
-}
 
 function writeUpdateLog(payload) {
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.appendFileSync(path.join(DATA_DIR, 'update.log'),
+    // 1.0.23：服务数据目录的其余部分已收紧为 SYSTEM/Administrators 专属，
+    // 只有 data\updates 对交互用户可写；更新日志改写到该目录以保留普通用户
+    // 的更新诊断能力。
+    const updatesDir = path.join(DATA_DIR, 'updates');
+    fs.mkdirSync(updatesDir, { recursive: true });
+    fs.appendFileSync(path.join(updatesDir, 'update.log'),
       JSON.stringify({ at: new Date().toISOString(), ...payload }) + '\n', 'utf8');
   } catch { /* ignore */ }
 }
 
-async function checkForUpdates() {
-  const current = normalizeVersion(app.getVersion()) || app.getVersion();
-  const kind = installedUpdateKind();
+const INSTALL_ROOT = app.isPackaged ? path.dirname(process.resourcesPath) : ROOT;
+const updateManager = new UpdateManager({
+  app,
+  dataDir: DATA_DIR,
+  installRoot: INSTALL_ROOT,
+  portable: PORTABLE_MODE,
+  // 生产只接受 HTTPS；开发或本机自动测试可显式放开回环 HTTP。
+  allowInsecureHttp: !app.isPackaged || process.env.FU_UPDATE_ALLOW_INSECURE === '1',
+  log: writeUpdateLog,
+});
+updateManager.onStatus((status) => sendToRenderer('update:status', status));
 
-  // 优先使用 Release 中的 update.json；失败再回退 GitHub Release API。
-  try {
-    const manifest = await fetchJson(UPDATE_MANIFEST_URL);
-    const latest = normalizeVersion(manifest.version || manifest.tag_name);
-    if (!latest) throw new Error('update.json 缺少版本号');
-    const assets = manifest.assets || {};
-    const asset = assets[kind] ||
-      assets.installer ||
-      assets.nsis || assets.msi || assets.portable;
-    const url = asset && (asset.url || asset.browser_download_url)
-      ? (asset.url || asset.browser_download_url)
-      : (manifest.pageUrl || UPDATE_PAGE);
-    const result = {
-      ok: true,
-      current,
-      latest,
-      kind,
-      hasUpdate: compareVersions(latest, current) > 0,
-      url,
-      pageUrl: manifest.pageUrl || UPDATE_PAGE,
-      notes: String(manifest.notes || ''),
-      publishedAt: manifest.publishedAt || '',
-    };
-    writeUpdateLog({ event: 'manifest-check', ...result });
-    return result;
-  } catch (manifestError) {
-    try {
-      const release = await fetchJson(UPDATE_API);
-      const latest = normalizeVersion(release.tag_name || release.name);
-      if (!latest) throw new Error('发布记录缺少版本号');
-      const assets = Array.isArray(release.assets) ? release.assets : [];
-      const installer = assets.find((asset) => /\.exe$/i.test(asset.name || ''));
-      const result = {
-        ok: true,
-        current,
-        latest,
-        kind,
-        hasUpdate: compareVersions(latest, current) > 0,
-        url: installer ? installer.browser_download_url : (release.html_url || UPDATE_PAGE),
-        pageUrl: release.html_url || UPDATE_PAGE,
-        notes: String(release.body || ''),
-        publishedAt: release.published_at || '',
-      };
-      writeUpdateLog({ event: 'api-check', ...result });
-      return result;
-    } catch (error) {
-      const result = {
-        ok: false,
-        current,
-        error: String(error.message || error),
-        pageUrl: UPDATE_PAGE,
-      };
-      writeUpdateLog({ event: 'check-error', ...result, manifestError: String(manifestError.message || manifestError) });
-      return result;
-    }
+async function checkForUpdates() {
+  return updateManager.check();
+}
+
+function updateDialogParent() {
+  return mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+}
+
+function formatUpdateSize(bytes) {
+  const value = Number(bytes) || 0;
+  if (value <= 0) return '未知大小';
+  if (value >= 1024 * 1024 * 1024) return `${(value / 1024 / 1024 / 1024).toFixed(1)} GB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+async function openUpdateLog(status) {
+  const target = status && status.logPath;
+  if (target && fs.existsSync(target)) {
+    await shell.openPath(target);
+    return;
   }
+  if (status && status.installerPath) {
+    shell.showItemInFolder(status.installerPath);
+    return;
+  }
+  shell.openPath(updateManager.updatesDir);
+}
+
+async function showPortableInstructions(status) {
+  const isFolder = status.kind === 'portableFolder';
+  const stagedDir = status.stagedDir || '';
+  const answer = await dialog.showMessageBox(updateDialogParent(), {
+    type: 'info',
+    title: '便携版更新已下载',
+    message: `FileUpdate ${status.latest} 更新包已下载并验证`,
+    detail: isFolder
+      ? `暂存目录：${stagedDir || '（未生成）'}\n`
+        + `程序目录：${status.installRoot || ''}\n\n`
+        + '文件夹便携版不会在程序运行时自动替换自身。安全步骤：\n'
+        + '1. 完全退出 FileUpdate（托盘图标也要退出）；\n'
+        + '2. 备份当前程序目录；\n'
+        + '3. 把暂存目录中的全部内容复制到程序目录并覆盖旧程序文件；\n'
+        + '4. 保留程序目录中已有的 FileUpdate-Data 数据目录，不要删除或覆盖；\n'
+        + '5. 启动 FileUpdatePortable.exe 完成更新。\n\n'
+        + '暂存包已通过 ZIP SHA-256 与包内 FileUpdate.exe 代码签名校验，'
+        + '但复制替换由你手动完成，客户端不会自动替换正在运行的程序。'
+      : `更新包：${status.installerPath}\n\n`
+        + '便携单文件版不会在程序运行时自动替换自身。请先退出 FileUpdate，'
+        + '备份当前的 FileUpdate.exe，再用新下载的 exe 替换它；同目录的 FileUpdate-Data 必须保留。'
+        + '替换完成后再启动 FileUpdate。',
+    buttons: isFolder && stagedDir ? ['打开暂存目录', '确定'] : ['打开更新包位置', '确定'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (answer.response === 0) {
+    if (isFolder && stagedDir) await shell.openPath(stagedDir);
+    else shell.showItemInFolder(status.installerPath);
+  }
+  return status;
+}
+
+async function startUpdateDownload({ installAfter = false } = {}) {
+  if (quitting) return { ok: false, error: '应用正在退出' };
+  const before = updateManager.getStatus();
+  if (!before.hasUpdate) return { ok: false, error: '没有可用更新' };
+  const result = await updateManager.download();
+  if (!result.ok) {
+    if (!result.cancelled && !quitting) {
+      await dialog.showMessageBox(updateDialogParent(), {
+        type: 'error',
+        title: '更新下载失败',
+        message: '无法下载更新包',
+        detail: result.error || '未知错误',
+        buttons: ['确定'],
+        noLink: true,
+      });
+    }
+    return result;
+  }
+  sendToRenderer('update:status', updateManager.getStatus());
+  if (installAfter && result.canAutoInstall) {
+    return confirmAndStartInstall();
+  }
+  if (installAfter && !result.canAutoInstall) {
+    return showPortableInstructions(result);
+  }
+  if (!quitting) {
+    await dialog.showMessageBox(updateDialogParent(), {
+      type: 'info',
+      title: '更新包已准备好',
+      message: `FileUpdate ${result.latest} 更新包已下载并通过校验`,
+      detail: result.canAutoInstall
+        ? '可随时在“设置 → 关于 FileUpdate”中点击“安装并重启”完成更新。'
+        : (result.kind === 'portableFolder'
+          ? `已解压到暂存目录：${result.stagedDir || updateManager.updatesDir}\n`
+            + '文件夹便携版不会自动替换正在运行的程序；请到“设置 → 关于 FileUpdate”查看安全替换步骤。'
+          : '便携版不会自动替换正在运行的程序，请到“设置 → 关于 FileUpdate”查看替换说明。'),
+      buttons: ['确定'],
+      noLink: true,
+    });
+  }
+  return result;
+}
+
+async function confirmAndStartInstall() {
+  if (quitting) return { ok: false, error: '应用正在退出' };
+  const status = updateManager.getStatus();
+  if (!status.verified || !status.canAutoInstall) {
+    return { ok: false, error: '更新包尚未下载并验证' };
+  }
+  const signature = status.verification || {};
+  const notes = status.notes ? `\n\n更新内容：\n${String(status.notes).slice(0, 900)}` : '';
+  const answer = await dialog.showMessageBox(updateDialogParent(), {
+    type: 'warning',
+    title: '安装更新',
+    message: `安装 FileUpdate ${status.latest} 并重启应用？`,
+    detail: `当前版本：${status.current}\n最新版本：${status.latest}\n安装类型：${status.kindLabel}\n`
+      + `安装包：${formatUpdateSize(status.asset && status.asset.size)}\n`
+      + `SHA-256：${(signature.sha256 || '').slice(0, 16)}…（已校验）\n`
+      + `代码签名：${signature.trusted ? '已验证（证书受本机信任）' : '已验证（固定指纹，证书链未受信任）'}\n\n`
+      + '安装会退出应用并停止本地引擎/服务，正在运行的任务会被中断。'
+      + '安装失败时更新包会保留，可在“设置 → 关于 FileUpdate”重试。'
+      + '本版本不提供自动回滚到旧版本。'
+      + notes,
+    buttons: ['立即安装并重启', '取消'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (answer.response !== 0) return { ok: false, cancelled: true, error: '已取消安装' };
+  return triggerUpdateInstall();
+}
+
+function scheduleQuitForUpdate() {
+  sendToRenderer('update:status', updateManager.getStatus());
+  setTimeout(() => {
+    quitting = true;
+    app.quit();
+  }, 900);
+}
+
+async function triggerUpdateInstall() {
+  if (quitting) return { ok: false, error: '应用正在退出' };
+  const result = await updateManager.install();
+  if (!result.ok) {
+    if (!quitting) {
+      await dialog.showMessageBox(updateDialogParent(), {
+        type: result.cancelled ? 'info' : 'error',
+        title: result.cancelled ? '已取消安装' : '安装未启动',
+        message: result.cancelled ? '已取消管理员授权' : '无法启动更新安装',
+        detail: result.error || '请打开更新日志查看详情。',
+        buttons: ['确定'],
+        noLink: true,
+      });
+    }
+    return result;
+  }
+  scheduleQuitForUpdate();
+  return result;
 }
 
 async function promptForUpdate(result) {
   if (!result || !result.hasUpdate || quitting) return;
   const notes = result.notes ? `\n\n更新内容：\n${String(result.notes).slice(0, 1200)}` : '';
   writeUpdateLog({ event: 'prompt-open', latest: result.latest, current: result.current, kind: result.kind });
-  const answer = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+
+  if (!result.canDownload) {
+    const answer = await dialog.showMessageBox(updateDialogParent(), {
+      type: 'info',
+      title: '发现新版本',
+      message: `FileUpdate ${result.latest} 已发布`,
+      detail: `当前版本：${result.current}\n最新版本：${result.latest}\n安装类型：${result.kindLabel}\n\n`
+        + `${result.thumbprintError || result.assetError || '当前安装类型没有可自动安装的更新包。'}`
+        + `${notes}\n\n请打开下载页面手动下载对应安装包。`,
+      buttons: ['打开下载页面', '稍后'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (answer.response === 0) await shell.openExternal(result.pageUrl || UPDATE_PAGE);
+    return;
+  }
+
+  const portable = result.kind === 'portable' || result.kind === 'portableFolder';
+  const buttons = portable
+    ? ['下载更新', '打开下载页面', '稍后']
+    : ['下载并安装', '仅下载', '稍后'];
+  const detail = [
+    `当前版本：${result.current}`,
+    `最新版本：${result.latest}`,
+    `安装类型：${result.kindLabel}`,
+    result.asset ? `更新包：${formatUpdateSize(result.asset.size)}` : '',
+    '',
+    '更新包会先校验 SHA-256 与 Authenticode 代码签名。',
+    portable
+      ? (result.kind === 'portableFolder'
+        ? '文件夹便携版会校验 ZIP SHA-256 与包内 FileUpdate.exe 签名，解压到暂存目录后由你手动替换；不会自动替换运行中的程序。'
+        : '便携版不会自动替换正在运行的程序，下载后请按提示手动替换。')
+      : '安装会退出应用并停止本地引擎/服务，正在运行的任务会被中断。',
+    notes,
+  ].filter(Boolean).join('\n');
+  const answer = await dialog.showMessageBox(updateDialogParent(), {
     type: 'info',
     title: '发现新版本',
     message: `FileUpdate ${result.latest} 已发布`,
-    detail: `当前版本：${result.current}\n最新版本：${result.latest}\n安装类型：${result.kind}${notes}\n\n打开下载页面获取对应安装包。`,
-    buttons: ['打开下载页面', '稍后'],
+    detail,
+    buttons,
     defaultId: 0,
-    cancelId: 1,
+    cancelId: buttons.length - 1,
     noLink: true,
   });
   writeUpdateLog({ event: 'prompt', latest: result.latest, response: answer.response });
   if (answer.response === 0) {
-    await shell.openExternal(result.url || result.pageUrl || UPDATE_PAGE);
+    // 安装版：下载后进入安装确认；便携版：下载后显示人工替换说明。
+    await startUpdateDownload({ installAfter: true });
+  } else if (answer.response === 1) {
+    if (portable) await shell.openExternal(result.pageUrl || UPDATE_PAGE);
+    else await startUpdateDownload({ installAfter: false });
   }
 }
 
@@ -305,6 +406,78 @@ function scheduleUpdateCheck() {
       if (result.ok && result.hasUpdate) promptForUpdate(result).catch(() => {});
     }).catch((error) => writeUpdateLog({ event: 'startup-check-error', error: String(error.message || error) }));
   }, 5000);
+}
+
+function scheduleUpdateResultNotice() {
+  setTimeout(async () => {
+    if (quitting) return;
+    try {
+      const stale = updateManager.takeStalePending();
+      if (stale) {
+        const answer = await dialog.showMessageBox(updateDialogParent(), {
+          type: 'warning',
+          title: '上次更新未完成',
+          message: '没有找到上次更新的完成记录',
+          detail: `应用在 ${stale.startedAt || '上次更新时'} 退出后，更新助手没有写入结果。\n`
+            + `日志：${stale.logPath || ''}\n\n`
+            + '当前安装可能仍是旧版本，也可能已经部分更新。请先确认版本号；'
+            + '如需重试，请到“设置 → 关于 FileUpdate”重新检查更新。',
+          buttons: ['打开更新目录', '确定'],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (answer.response === 0) shell.openPath(updateManager.updatesDir);
+      }
+
+      const result = updateManager.consumeResult();
+      if (!result || quitting) return;
+      sendToRenderer('update:status', updateManager.getStatus());
+      const serviceText = result.serviceRunning === null
+        ? '未检查'
+        : result.serviceRunning ? '运行中' : '未运行';
+      const webText = result.webHealthy === null
+        ? '未检查'
+        : result.webHealthy ? '正常' : '异常';
+      if (result.ok) {
+        const answer = await dialog.showMessageBox(updateDialogParent(), {
+          type: 'info',
+          title: '更新完成',
+          message: `FileUpdate 已更新到 v${result.installedVersion || result.targetVersion}`,
+          detail: `原版本：${result.fromVersion || '未知'}\n安装类型：${result.kind}\n`
+            + `服务状态：${serviceText}\nWeb 健康检查：${webText}\n`
+            + (result.exitCode === 3010 || result.exitCode === 1641 ? '安装程序要求重启系统以完成更新。\n' : '')
+            + '\n更新日志已保留在数据目录的 updates 文件夹。',
+          buttons: ['确定', '打开更新日志'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (answer.response === 1) await openUpdateLog(result);
+      } else {
+        const answer = await dialog.showMessageBox(updateDialogParent(), {
+          type: 'error',
+          title: '更新未完成',
+          message: result.installed
+            ? '更新文件已写入，但健康检查未通过'
+            : '更新没有完成',
+          detail: `目标版本：${result.targetVersion}\n安装类型：${result.kind}\n`
+            + `安装程序退出码：${result.exitCode}\n服务状态：${serviceText}\n`
+            + `${result.message ? `\n${result.message}\n` : ''}`
+            + `\n更新包已保留：${result.installerPath || '无'}\n`
+            + '未实现自动回滚到旧版本。可先重试安装；如仍失败，请保留日志并手动重新安装旧版本。',
+          buttons: ['打开更新包目录', '打开更新日志', '关闭'],
+          defaultId: 0,
+          cancelId: 2,
+          noLink: true,
+        });
+        if (answer.response === 0) shell.openPath(updateManager.updatesDir);
+        if (answer.response === 1) await openUpdateLog(result);
+      }
+    } catch (error) {
+      writeUpdateLog({ event: 'result-notice-error', error: String(error.message || error) });
+    }
+  }, 2600);
 }
 
 const WEB_ONLY = process.argv.includes('--web-only');
@@ -333,6 +506,7 @@ let tray = null;
 let engine = null;
 let quitting = false;
 let engineStopped = false;
+let engineStartPromise = null;
 let pendingInplacePath = null;
 let pendingInplacePaths = [];
 let quickQueue = [];
@@ -404,6 +578,7 @@ function boot() {
       setTimeout(() => enqueueQuickTasks(initialPaths), 250);
     }
     if (!hidden) scheduleUpdateCheck();
+    if (!hidden) scheduleUpdateResultNotice();
     app.on('activate', () => showWindow());
   });
 
@@ -589,6 +764,8 @@ function createWindow(hidden) {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      // 隐藏到托盘/最小化后 Chromium 会节流渲染进程，导致恢复时窗口冻结。
+      backgroundThrottling: false,
     },
   });
 
@@ -951,6 +1128,14 @@ async function cancelQuickTask() {
 }
 
 async function startEngine() {
+  if (engineStartPromise) return engineStartPromise;
+  engineStartPromise = startEngineInternal().finally(() => {
+    engineStartPromise = null;
+  });
+  return engineStartPromise;
+}
+
+async function startEngineInternal() {
   const enginePath = EngineClient.resolveEnginePath({ app, root: ROOT });
   engine = new EngineClient({
     app,
@@ -1042,6 +1227,29 @@ async function startEngine() {
   }
 }
 
+/**
+ * IPC 调用可能早于 startEngine() 完成（例如 --inplace 早期触发渲染进程）。
+ * 等待当前启动流程结束；只有真正超时或启动失败才报错。
+ */
+async function waitForEngineReady(timeoutMs = 30000) {
+  if (engine && engine.running) return engine;
+  if (!engineStartPromise) throw new Error('C++ 引擎未初始化');
+  let timer = null;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`等待 C++ 引擎启动超时（${Math.round(timeoutMs / 1000)}s），请稍后重试或重启引擎`));
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+  });
+  try {
+    await Promise.race([engineStartPromise, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (!engine || !engine.running) throw new Error('C++ 引擎未初始化');
+  return engine;
+}
+
 function probeServiceWeb(config) {
   return new Promise((resolve) => {
     const port = Number(config.webPort) || 980;
@@ -1054,14 +1262,15 @@ function probeServiceWeb(config) {
           const health = JSON.parse(body);
           if (!health || health.ok !== true) return resolve(null);
           const token = String(config.webToken || '');
-          const query = token ? `?token=${encodeURIComponent(token)}` : '';
+          // Web 端只从 URL fragment 读取 token，避免 token 进入服务器日志/Referer。
+          const fragment = token ? `#token=${encodeURIComponent(token)}` : '';
           resolve({
             running: true,
             bind: config.webBind === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1',
             port,
             token,
-            url: `http://127.0.0.1:${port}/${query}`,
-            localUrl: `http://127.0.0.1:${port}/${query}`,
+            url: `http://127.0.0.1:${port}/${fragment}`,
+            localUrl: `http://127.0.0.1:${port}/${fragment}`,
             lanUrl: '',
             allowPathJobs: Boolean(config.webAllowPathJobs),
             maxUploadMb: Number(config.webMaxUploadMb) || 8192,
@@ -1117,6 +1326,8 @@ async function syncWebServer(config) {
     return null;
   }
   if (webServer.isRunning() && webServer.matches(config)) {
+    // 运行时关闭/开启 webAllowPathJobs 立即反映到 UI 信息与请求授权（P2-1）。
+    webServer.updateAllowPathJobs(Boolean(config.webAllowPathJobs));
     webInfo = webServer.getInfo();
     sendToRenderer('web:status', webInfo);
     return webInfo;
@@ -1310,6 +1521,7 @@ function bindIpc() {
       }
     }
     fs.writeFileSync(DATA_LOCATION_FILE, next, 'utf8');
+    updateManager.setDataDir(next);
     return { ok: true, dataDir: next, restartRequired: true };
   });
 
@@ -1323,6 +1535,25 @@ function bindIpc() {
   });
 
   ipcMain.handle('app:check-update', () => checkForUpdates());
+  ipcMain.handle('app:update-status', () => updateManager.getStatus());
+  ipcMain.handle('app:update-download', () => startUpdateDownload({ installAfter: false }));
+  ipcMain.handle('app:update-install', () => triggerUpdateInstall());
+  ipcMain.handle('app:update-cancel', () => updateManager.cancelDownload());
+  ipcMain.handle('app:update-retry-install', async () => {
+    const result = await updateManager.retryInstall();
+    if (result.ok) scheduleQuitForUpdate();
+    return result;
+  });
+  ipcMain.handle('app:update-open-folder', async () => {
+    const status = updateManager.getStatus();
+    // 文件夹便携版优先打开已校验的暂存目录，避免用户误用原始 zip。
+    if (status.stagedDir && fs.existsSync(status.stagedDir)) {
+      return shell.openPath(status.stagedDir);
+    }
+    try { fs.mkdirSync(updateManager.updatesDir, { recursive: true }); } catch { /* ignore */ }
+    return shell.openPath(updateManager.updatesDir);
+  });
+  ipcMain.handle('app:update-open-log', () => openUpdateLog(updateManager.getStatus()));
 
   ipcMain.handle('app:restart', () => {
     setTimeout(() => {
@@ -1332,9 +1563,9 @@ function bindIpc() {
     return true;
   });
 
-  ipcMain.handle('engine:rpc', async (_event, command, payload) => {
-    if (!engine) throw new Error('C++ 引擎未初始化');
-    return engine.rpc(command, payload || {});
+  ipcMain.handle('engine:rpc', async (_event, command, payload, timeoutMs) => {
+    const client = await waitForEngineReady();
+    return client.rpc(command, payload || {}, timeoutMs);
   });
 
   ipcMain.handle('engine:restart', async () => {

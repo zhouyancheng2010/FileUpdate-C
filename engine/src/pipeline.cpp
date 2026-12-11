@@ -330,6 +330,23 @@ bool TaskPipeline::ProcessSingleFile(Task& task) {
 }
 
 bool TaskPipeline::ProcessArchiveTask(Task& task) {
+    // 1.0.23：工具在任务开始后可能被替换（自定义安装根/可写目录），执行前
+    // 必须再次按 SHA-256 基线 + 7z.dll 依赖 + 目录 ACL 复核（P1-3）。
+    {
+        std::wstring tool_error;
+        const bool has_7z = !config_.resolved_7z.empty();
+        const bool has_rar = !config_.resolved_rar.empty();
+        if ((has_7z && !VerifyTrustedToolForExecution(Wide(config_.resolved_7z), L"7z.exe",
+                                                      &tool_error)) ||
+            (has_rar && !VerifyTrustedToolForExecution(Wide(config_.resolved_rar), L"Rar.exe",
+                                                       &tool_error))) {
+            job_.AddFailed();
+            Logger::Instance().Error("[archive] 归档工具未通过执行前校验，拒绝执行：" +
+                                         Utf8(tool_error),
+                                     job_.Id());
+            return false;
+        }
+    }
     ArchiveOptions archive_options;
     archive_options.tool_7z = Wide(config_.resolved_7z);
     archive_options.tool_rar = Wide(config_.resolved_rar);
@@ -376,6 +393,17 @@ bool TaskPipeline::ProcessArchiveTask(Task& task) {
 
     if (!result.ok) {
         if (!cancelled()) {
+            if (result.invalid_source) {
+                // 文件头无效的 ZIP/RAR/7Z：与损坏 xlsx 语义一致，跳过 + 警告，
+                // 不生成输出；任务最终显示 completed_with_warnings。
+                job_.AddSkipped();
+                job_.AddDoneBytes(task.size);
+                job_.AddWarning(task.source.wstring(), result.message, std::wstring(), task.size);
+                Logger::Instance().Warn("[archive] 跳过损坏压缩包：" + Utf8(task.source.wstring()) +
+                                            "，原因：" + Utf8(result.message),
+                                        job_.Id());
+                return true;
+            }
             job_.AddFailed();
             Logger::Instance().Error("[archive] 放弃处理：" + Utf8(task.source.wstring()) +
                                          "，原因：" + Utf8(result.message),

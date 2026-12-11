@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FileUpdate Web · 文件下载控制台</title>
   <link rel="stylesheet" href="/styles.css" />
@@ -21,6 +21,11 @@
   </header>
 
   <main class="page">
+    <div class="notice" id="lanWarning" hidden role="alert" style="border-color:#d4a72c;background:#fff8c5;display:none;">
+      <b>局域网 HTTP 暴露</b>
+      <span id="lanWarningText">Web 控制台正在 0.0.0.0 上以 HTTP 明文监听，局域网内其他主机可访问。请仅在可信网络使用并保护访问令牌。</span>
+    </div>
+
     <section class="hero">
       <div>
         <div class="eyebrow">NATIVE C++ ENGINE · LOCAL PROCESSING</div>
@@ -117,7 +122,7 @@
 
     <footer>
       <span>FileUpdate Web Console · 原生 C++ 引擎 · 文件只在本机处理</span>
-      <span id="webVersion">v1.0.20</span>
+      <span id="webVersion">v1.0.24</span>
       <span id="footerUrl"></span>
     </footer>
   </main>
@@ -125,7 +130,7 @@
   <div class="token-overlay" id="tokenOverlay">
     <div class="token-card">
       <h2>访问令牌</h2>
-      <p>Web 控制台开启了访问保护。请输入桌面端「Web 访问」页面显示的令牌。</p>
+      <p>Web 控制台开启了访问保护。请输入桌面端「Web 访问」页面显示的令牌；令牌只通过请求头发送，不会出现在 API 地址中。</p>
       <input id="tokenInput" type="text" placeholder="粘贴访问令牌" spellcheck="false" />
       <div class="token-actions">
         <button class="btn primary" id="btnSaveToken">进入控制台</button>
