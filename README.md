@@ -87,8 +87,8 @@ npm run build:win
 一次打包会同步生成安装版和便携版，版本号完全一致：
 
 ```text
-dist\FileUpdate-Setup-1.0.24-x64.exe
-dist\FileUpdate-Portable-1.0.24.exe
+dist\FileUpdate-Setup-1.0.25-x64.exe
+dist\FileUpdate-Portable-1.0.25.exe
 dist\win-unpacked\FileUpdate.exe
 ```
 
@@ -328,8 +328,8 @@ dist\FileUpdate-Portable-<当前版本>.exe
 当前示例：
 
 ```text
-dist\FileUpdate-Setup-1.0.24-x64.exe
-dist\FileUpdate-Portable-1.0.24.exe
+dist\FileUpdate-Setup-1.0.25-x64.exe
+dist\FileUpdate-Portable-1.0.25.exe
 ```
 
 发布到 GitHub Releases：
@@ -337,8 +337,8 @@ dist\FileUpdate-Portable-1.0.24.exe
 ```text
 tag: v1.0.3
 assets:
-  FileUpdate-Setup-1.0.24-x64.exe
-  FileUpdate-Portable-1.0.24.exe
+  FileUpdate-Setup-1.0.25-x64.exe
+  FileUpdate-Portable-1.0.25.exe
 ```
 
 ### 版本检查

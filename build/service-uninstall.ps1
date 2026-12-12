@@ -113,13 +113,21 @@ function Get-FileUpdateProcesses {
     foreach ($name in $script:OwnProcessNames) {
         try {
             foreach ($item in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
-                if ($item) { $list.Add($item) }
+                if (-not $item) { continue }
+                # 僵尸进程（已退出但句柄未释放）会被 Get-Process 列出，必须过滤，
+                # 否则卸载会误判“进程未退出”而跳过删除服务。
+                $exited = $false
+                try { $exited = [bool]$item.HasExited } catch { }
+                if (-not $exited) { $list.Add($item) }
             }
         } catch { }
     }
     try {
         foreach ($item in @(Get-Process -Name 'javaw' -ErrorAction SilentlyContinue)) {
             if (-not $item) { continue }
+            $exited = $false
+            try { $exited = [bool]$item.HasExited } catch { }
+            if ($exited) { continue }
             $path = ''
             try { $path = [string]$item.Path } catch { }
             if ($path -and ($path -like '*\resources\engine\service\javaw.exe')) { $list.Add($item) }

@@ -614,7 +614,7 @@ npm run build:win
 产物：
 
 ```text
-dist\FileUpdate-Setup-1.0.24-x64.exe
+dist\FileUpdate-Setup-1.0.25-x64.exe
 ```
 
 安装包会自动：

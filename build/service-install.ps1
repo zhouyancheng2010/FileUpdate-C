@@ -804,13 +804,21 @@ function Get-FileUpdateProcesses {
     foreach ($name in $script:OwnProcessNames) {
         try {
             foreach ($item in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
-                if ($item) { $list.Add($item) }
+                if (-not $item) { continue }
+                # 已退出但句柄未释放的僵尸进程仍会被 Get-Process 列出，不能当成
+                # “仍在运行”，否则安装/卸载会误判并中止。
+                $exited = $false
+                try { $exited = [bool]$item.HasExited } catch { }
+                if (-not $exited) { $list.Add($item) }
             }
         } catch { }
     }
     try {
         foreach ($item in @(Get-Process -Name 'javaw' -ErrorAction SilentlyContinue)) {
             if (-not $item) { continue }
+            $exited = $false
+            try { $exited = [bool]$item.HasExited } catch { }
+            if ($exited) { continue }
             $path = ''
             try { $path = [string]$item.Path } catch { }
             if ($path -and ($path -like '*\resources\engine\service\javaw.exe')) { $list.Add($item) }

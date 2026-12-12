@@ -328,7 +328,7 @@ function markSettingsClean() {
 function renderEngine() {
   const info = state.info || {};
   const config = state.config || {};
-  setText('#runtimeEngine', `v${info.version || '1.0.24'} · ${(info.cpuCount || 0)} 核 · ${state.engineMode === 'service' ? 'SCM 服务' : '本地进程'} ${info.pid || ''}`);
+  setText('#runtimeEngine', `v${info.version || '1.0.25'} · ${(info.cpuCount || 0)} 核 · ${state.engineMode === 'service' ? 'SCM 服务' : '本地进程'} ${info.pid || ''}`);
   const engineBadge = $('#runtimeEngineBadge');
   if (engineBadge) {
     engineBadge.textContent = state.engineRunning ? 'ONLINE' : 'OFFLINE';
@@ -362,7 +362,7 @@ function renderEngine() {
   setText('#sidebarDiskPercent', total > 0 ? `${usedPercent.toFixed(0)}%` : '--');
   setText('#sidebarDiskFree', `可用 ${formatBytes(free)}`);
   setText('#sidebarDiskPath', state.config ? shortPath(state.config.outputDir || '', 18) : '—');
-  setText('#aboutVersion', info.version || '1.0.24');
+  setText('#aboutVersion', info.version || '1.0.25');
 }
 
 function jobForStats() {
@@ -1887,8 +1887,8 @@ async function init() {
   try {
     state.info = await api.app.info();
     state.engineMode = state.info.engineMode || 'local';
-    setText('#aboutVersion', state.info.version || '1.0.24');
-    setText('#settingsMenuVersion', `v${state.info.version || '1.0.24'}`);
+    setText('#aboutVersion', state.info.version || '1.0.25');
+    setText('#settingsMenuVersion', `v${state.info.version || '1.0.25'}`);
     try {
       renderUpdate(await api.app.updateStatus());
     } catch {

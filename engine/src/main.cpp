@@ -71,7 +71,7 @@ int wmain(int argc, wchar_t** argv) {
     _wsetlocale(LC_ALL, L"");
 
     if (argc > 1 && (_wcsicmp(argv[1], L"--version") == 0 || _wcsicmp(argv[1], L"-v") == 0)) {
-        std::printf("FileUpdateCore 1.0.24\n");
+        std::printf("FileUpdateCore 1.0.25\n");
         return 0;
     }
 

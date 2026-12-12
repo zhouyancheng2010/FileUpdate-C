@@ -1,4 +1,4 @@
-﻿param(
+param(
 
     [string]$JavaVersion = '0.0.2',
 
@@ -150,6 +150,11 @@ if (-not $SkipCpp) {
         & $csc /nologo /target:winexe "/win32icon:$launcherIcon" "/out:$launcherOut" /r:System.dll $launcherSource
 
         if ($LASTEXITCODE -ne 0) { throw '便携版启动器编译失败' }
+
+        # 启动器是在 electron-builder 之后才编译的，前面的 sign-windows 扫不到它；
+        # 必须在压缩目录前单独签名，否则文件夹便携版里的启动器是未签名状态。
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $cpp 'scripts\sign-windows.ps1') -Paths $launcherOut
+        if ($LASTEXITCODE -ne 0) { throw '便携版启动器签名失败' }
 
 
 

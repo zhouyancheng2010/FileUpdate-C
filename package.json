@@ -1,7 +1,7 @@
 {
   "name": "fileupdate-desktop",
   "productName": "FileUpdate",
-  "version": "1.0.24",
+  "version": "1.0.25",
   "description": "FileUpdate",
   "main": "src/main/main.js",
   "author": "FileUpdate",
