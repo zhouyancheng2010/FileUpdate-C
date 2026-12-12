@@ -1851,9 +1851,14 @@ async function ensureInstalledContextMenu() {
   // MSI 安装使用 HKLM 全局菜单。若机器上还残留旧 NSIS 的 HKCU 菜单，
   // 它可能指向已被卸载的旧目录，导致右键“没反应”，这里主动清掉。
   if (await regExists(hklmKey)) {
+    // HKLM 已有 MSI 注册的全局菜单时，HKCU 里的同名项会覆盖它（指向旧目录/
+    // 便携解包目录，导致“右键菜单不可用/图标错误”），连便携版的
+    // FileUpdatePortable 一起清掉。
     for (const key of [
       'HKCU\\Software\\Classes\\Directory\\shell\\FileUpdate',
       'HKCU\\Software\\Classes\\*\\shell\\FileUpdate',
+      'HKCU\\Software\\Classes\\Directory\\shell\\FileUpdatePortable',
+      'HKCU\\Software\\Classes\\*\\shell\\FileUpdatePortable',
     ]) {
       await new Promise((resolve) => {
         execFile('reg.exe', ['delete', key, '/f'], { windowsHide: true }, () => resolve());

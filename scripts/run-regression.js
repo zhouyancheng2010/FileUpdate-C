@@ -1733,6 +1733,20 @@ async function phaseCleanup(ctx) {
       notes.push('已清理本次创建的便携版数据目录');
     }
     if (!ctx.cfg.keepWork) removeDir(ctx.tmpDir);
+    // 便携版回归会在 HKCU 注册 FileUpdate/FileUpdatePortable 菜单，指向
+    // .work 解包目录或 dist 便携 exe；测试结束必须清掉，否则会覆盖已安装
+    // MSI 的 HKLM 菜单（表现为右键菜单不可用/图标错误）。
+    if (ctx.cfg.packageType === 'portable' || ctx.cfg.packageType === 'portable-folder') {
+      for (const key of [
+        'HKCU\\Software\\Classes\\Directory\\shell\\FileUpdate',
+        'HKCU\\Software\\Classes\\*\\shell\\FileUpdate',
+        'HKCU\\Software\\Classes\\Directory\\shell\\FileUpdatePortable',
+        'HKCU\\Software\\Classes\\*\\shell\\FileUpdatePortable',
+      ]) {
+        try { spawnSync('reg.exe', ['delete', key, '/f'], { windowsHide: true }); } catch { /* ignore */ }
+      }
+      notes.push('已清理便携版写入的 HKCU 右键菜单');
+    }
     notes.push('已停止本次启动的进程并清理临时解包目录');
     return notes.join('；');
   });
