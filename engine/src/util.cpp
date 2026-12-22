@@ -1259,15 +1259,19 @@ bool ApplyDirectoryInheritance(const fs::path& file, const fs::path& directory) 
                 header->AceType != ACCESS_DENIED_ACE_TYPE) {
                 continue;
             }
-            // 目录里“会传播给子文件”的 ACE：有 OBJECT_INHERIT 且不是 INHERIT_ONLY。
-            if ((header->AceFlags & OBJECT_INHERIT_ACE) != 0 &&
-                (header->AceFlags & INHERIT_ONLY_ACE) == 0) {
+            // 目录里“会传播给子文件”的 ACE：只要有 OBJECT_INHERIT 即可。
+            // 不能要求“非 INHERIT_ONLY”：很多数据盘根目录（如 E:\）的 ACE 是
+            // “仅子文件夹和文件”（INHERIT_ONLY + OBJECT_INHERIT + CONTAINER_INHERIT），
+            // 这些 ACE 同样会传播给子文件；旧判断会导致整盘输出都报
+            // “恢复目标目录继承权限失败”。
+            if ((header->AceFlags & OBJECT_INHERIT_ACE) != 0) {
                 has_inheritable = true;
             }
         }
     }
     LocalFree(directory_descriptor);
     if (!has_inheritable) {
+        SetLastError(ERROR_NOT_FOUND);
         return false;
     }
     // 设成“空 DACL + 未保护”，Windows 会按父目录重新传播可继承 ACE，

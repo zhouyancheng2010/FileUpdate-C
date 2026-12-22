@@ -35,7 +35,7 @@
 namespace fu {
 
 namespace {
-constexpr const char* kVersion = "1.0.25";
+constexpr const char* kVersion = "1.0.26";
 
 std::string JsonString(const Json& value, const char* key, const std::string& fallback = {}) {
     if (value.contains(key) && value[key].is_string()) {

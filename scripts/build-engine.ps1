@@ -12,6 +12,20 @@ if (-not (Test-Path $vswhere)) {
 }
 $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $installation) {
+    # 兼容：安装被中断/状态未标记为 complete 时，vswhere -latest 不会返回该实例；
+    # 退回 -all 查找带 VC 工具链的安装目录（cl.exe/vcvars64.bat 实际可用即可编译）。
+    $installation = @(& $vswhere -all -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) |
+        Where-Object { $_ } | Select-Object -First 1
+    if (-not $installation) {
+        $installation = @(& $vswhere -all -products * -property installationPath) |
+            Where-Object { $_ -and (Test-Path (Join-Path $_ 'VC\Auxiliary\Build\vcvars64.bat')) } |
+            Select-Object -First 1
+    }
+    if ($installation) {
+        Write-Host "vswhere -latest 无结果，使用安装实例：$installation" -ForegroundColor Yellow
+    }
+}
+if (-not $installation) {
     throw '未找到 MSVC C++ 工具链。请安装 Visual Studio 2022 Build Tools 的“使用 C++ 的桌面开发”工作负载。'
 }
 $vcvars = Join-Path $installation 'VC\Auxiliary\Build\vcvars64.bat'

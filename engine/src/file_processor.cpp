@@ -379,8 +379,12 @@ FileProcessResult ProcessFileCopy(const fs::path& source,
     if (!staging.empty()) {
         // 文件从中转目录改名过来会带着中转目录的 ACL；按目标目录重新继承，
         // 保证输出文件和“直接在该目录新建文件”权限一致（共享目录尤其重要）。
+        SetLastError(0);
         if (!ApplyDirectoryInheritance(target, target.parent_path())) {
-            Logger::Instance().Warn("[file] 恢复目标目录继承权限失败：" + Utf8(target.wstring()));
+            const DWORD acl_error = GetLastError();
+            Logger::Instance().Warn(
+                "[file] 恢复目标目录继承权限失败：" + Utf8(target.wstring()) +
+                (acl_error != 0 ? "（Win32 " + std::to_string(acl_error) + "）" : std::string()));
         }
     }
     if (options.preserve_timestamps) {

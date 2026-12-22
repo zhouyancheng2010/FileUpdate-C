@@ -1,4 +1,4 @@
-param(
+﻿param(
 
     [string]$JavaVersion = '0.0.2',
 

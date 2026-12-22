@@ -154,6 +154,37 @@ async function main() {
   assert(job.state === 'completed', 'second directory job completed');
   assert(job.skipped >= 4, 'second run skipped existing files');
 
+  // ACL 继承回归：目标目录只带“仅子文件夹和文件”的 ACE（INHERIT_ONLY）。
+  // 旧代码把 INHERIT_ONLY 当成不可继承，整盘输出都会报“恢复目标目录继承权限失败”；
+  // 这里验证告警不再出现，且输出文件确实继承了该目录的 Everyone ACE。
+  const aclSource = path.join(runtime, 'acl-source');
+  const aclOutput = path.join(runtime, 'acl-output');
+  fs.rmSync(aclSource, { recursive: true, force: true });
+  fs.rmSync(aclOutput, { recursive: true, force: true });
+  fs.mkdirSync(aclSource, { recursive: true });
+  fs.mkdirSync(aclOutput, { recursive: true });
+  fs.writeFileSync(path.join(aclSource, 'acl.txt'), 'acl content', 'utf8');
+  const icacls = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe');
+  require('child_process').execFileSync(icacls, [
+    aclOutput, '/inheritance:r',
+    '/grant', '*S-1-1-0:(OI)(CI)(IO)(M)',
+    '/grant', '*S-1-5-32-544:(F)',
+    '/grant', '*S-1-5-18:(F)',
+  ], { stdio: 'ignore' });
+  const aclWarnBefore = logs.filter((entry) => /恢复目标目录继承权限失败/.test(entry.message || '')).length;
+  response = await rpc('start_job', { mode: 'directory', source: aclSource, output: aclOutput });
+  job = await waitForJob(response.job.id);
+  console.log('acl directory job', job.state, job.completedFiles, job.failed);
+  assert(job.state === 'completed', 'acl directory job completed');
+  assert(fs.readFileSync(path.join(aclOutput, 'acl.txt'), 'utf8').includes('acl content'), 'acl file copied');
+  const aclWarnAfter = logs.filter((entry) => /恢复目标目录继承权限失败/.test(entry.message || '')).length;
+  assert(aclWarnAfter === aclWarnBefore, 'no ACL inheritance warning for INHERIT_ONLY directory');
+  const aclSids = require('child_process').execFileSync('powershell.exe', [
+    '-NoProfile', '-Command',
+    `((Get-Acl -LiteralPath '${path.join(aclOutput, 'acl.txt')}').Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }) -join ','`,
+  ], { encoding: 'utf8' });
+  assert(aclSids.includes('S-1-1-0'), 'output file inherits Everyone ACE from INHERIT_ONLY directory: ' + aclSids.trim());
+
   const inplaceFile = path.join(runtime, 'inplace', 'inplace.txt');
   fs.mkdirSync(path.dirname(inplaceFile), { recursive: true });
   fs.writeFileSync(inplaceFile, 'inplace content', 'utf8');
